@@ -15,6 +15,12 @@ const schema = z.object({
     DDB_MATCHES_TABLE: z.string().trim().min(1).default("sketchmon-matches"),
     S3_BUCKET: z.string().trim().optional(),
     IMAGE_URL_TTL_S: z.coerce.number().int().positive().default(3600),
+    // Guards /admin/aws-credentials (swap the AWS keys without a redeploy). Unset = no admin routes.
+    ADMIN_TOKEN: z
+        .string()
+        .trim()
+        .optional()
+        .refine((v) => !v || v.length >= 32, "ADMIN_TOKEN must be at least 32 characters (it guards the AWS keys)"),
 })
 
 export class ConfigError extends Error {
@@ -41,5 +47,6 @@ export function loadConfig(env = process.env) {
         matchesTable: e.DDB_MATCHES_TABLE,
         s3Bucket: e.S3_BUCKET || null,
         imageUrlExpiresIn: e.IMAGE_URL_TTL_S,
+        adminToken: e.ADMIN_TOKEN || null,
     }
 }

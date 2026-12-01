@@ -61,6 +61,8 @@ One `.env` at the repo root (copy `.env.example`); on Render the `sketchmon-shar
 | `ALLOW_DEV_LOGIN` | ✅ | — | `0` on Render |
 | `PUBLIC_URL` | optional | — | only for the in-memory image store |
 | `IMAGE_URL_TTL_S` | optional | optional | presigned URL lifetime, default 3600 |
+| `ADMIN_TOKEN` | optional | optional | 32+ random chars; turns on `/admin/aws-credentials` (swap the AWS keys without a redeploy) |
+| `ADMIN_URLS` | — | — | only for `npm run aws:keys` on your machine: the two service URLs, comma-separated |
 
 Without `S3_BUCKET` the game server keeps drawings in memory, and without the `DDB_*` tables it doesn't save matches: CI and offline dev need no AWS. JWTs are HS256 `{ sub: userId, username }`, 7 days.
 
@@ -68,7 +70,7 @@ Without `S3_BUCKET` the game server keeps drawings in memory, and without the `D
 
 The team uses an **AWS Academy Learner Lab** account, region **us-west-2** (the lab only allows us-east-1 and us-west-2).
 
-- Credentials: Learner Lab → *Start Lab* → *AWS Details* → *AWS CLI: Show*. Copy `aws_access_key_id`, `aws_secret_access_key` and `aws_session_token` into `.env` as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. They expire when the lab session ends (about 4 h): copy all three again after each *Start Lab* (locally and in Render's `sketchmon-shared` env group).
+- Credentials: Learner Lab → *Start Lab* → *AWS Details* → *AWS CLI: Show*. They expire when the lab session ends (about 4 h). After each *Start Lab*, run `npm run aws:keys` in `db/` (see [New lab keys without a redeploy](#new-lab-keys-without-a-redeploy)): it writes them into `.env` and hands them to the running Render services.
 - The lab blocks creating IAM users, so there is no `sketchmon-server` user: both services use the lab credentials.
 - Tables and the bucket stay between lab sessions.
 
@@ -81,6 +83,23 @@ npm run db:check           # can we reach the tables and the bucket?
 
 The bucket itself (`sketchmon-drawings-heterogeneas`, us-west-2, Block Public Access on) is created once in the S3 console. Every script prints which credentials and region it uses, and a `hint:` line when AWS refuses.
 
+## New lab keys without a redeploy
+
+Changing the AWS keys in Render's env group redeploys both services. Instead, both services accept new keys at runtime on `POST /admin/aws-credentials` (Bearer `ADMIN_TOKEN`), check them against AWS first (the game server with STS `GetCallerIdentity`, the REST API with a `GetItem` on the users table), and only then swap their S3/DynamoDB clients. Keys AWS rejects change nothing.
+
+Once: put the same `ADMIN_TOKEN` in the Render env group and in your `.env` (`python -c "import secrets; print(secrets.token_urlsafe(48))"`), plus `ADMIN_URLS=https://sketchmon-game.onrender.com,https://sketchmon-api.onrender.com` in your `.env` (use the real URLs).
+
+After each *Start Lab*:
+
+```bash
+cd db
+npm run aws:keys                  # paste the "AWS CLI: Show" block (or: -- --clipboard)
+npm run aws:keys -- --status      # which keys each service uses now
+npm run aws:keys -- --watch       # during a demo: keeps the free tier awake, resends after a restart
+```
+
+It updates the three `AWS_*` lines in `.env` (encoding and line endings kept), wakes each service, sends the keys, and prints one `OK`/`FAIL` line per service with the reason. The keys live in memory only: a deploy or a restart (also the free tier waking up) goes back to the env group's values. `--status` shows that (`from its Render env vars`), and `--watch` fixes it by itself. When you redeploy anyway, also paste the current keys into the env group.
+
 ## REST API (db/)
 
 | Method + path | Auth | Returns |
@@ -91,6 +110,7 @@ The bucket itself (`sketchmon-drawings-heterogeneas`, us-west-2, Block Public Ac
 | `GET /api/me` | Bearer | `{ userId, username }` |
 | `GET /api/gallery?type=rock\|paper\|scissors` | Bearer | `{ creatures: GalleryCreature[] }`, newest first, presigned `imageUrl` |
 | `GET /api/gallery/stats` | Bearer | `{ matches, wins, creatures }` |
+| `GET` / `POST /admin/aws-credentials` | Bearer `ADMIN_TOKEN` | keys in use (masked) / swap them (only when `ADMIN_TOKEN` is set; same route on the game server) |
 
 Errors are `{ error: "<message>" }`. Run it: `cd db && npm install && npm start` (port 3000), tests: `npm test`. Node 20+; the service and its scripts load `../.env` and `db/.env` themselves, and AWS failures print a `hint:` line saying what to fix (missing/expired/invalid keys, denied region, unreachable AWS).
 
@@ -162,4 +182,4 @@ Copy that file here whenever `rules.ts` changes. `tests/test_rooms.py` checks th
 
 ## Deploy (Render)
 
-`render.yaml` describes both services (`sketchmon-game`, `sketchmon-api`) and the shared env group: Render dashboard → New → Blueprint → this repo, then fill in `JWT_SECRET` (a fresh one) and the AWS keys. Render sets `PORT`; the game server then binds `0.0.0.0`. `ALLOW_DEV_LOGIN` stays `0`. The free tier sleeps when idle: open both `/health` URLs a few minutes before a demo.
+`render.yaml` describes both services (`sketchmon-game`, `sketchmon-api`) and the shared env group: Render dashboard → New → Blueprint → this repo, then fill in `JWT_SECRET` (a fresh one), `ADMIN_TOKEN` (another fresh one) and the AWS keys. Render sets `PORT`; the game server then binds `0.0.0.0`. `ALLOW_DEV_LOGIN` stays `0`. The free tier sleeps when idle: open both `/health` URLs a few minutes before a demo.

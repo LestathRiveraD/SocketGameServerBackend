@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5000
 MIN_SECRET_LENGTH = 32
+MIN_ADMIN_TOKEN_LENGTH = 32
 
 
 class ConfigError(Exception):
@@ -45,6 +46,9 @@ class Config:
     creatures_table: str = ""
     matches_table: str = ""
     image_url_ttl_s: int = 3600
+    # Bearer token for /admin/aws-credentials (swap the AWS keys without a redeploy).
+    # Empty = the admin routes don't exist.
+    admin_token: str = field(default="", repr=False)
 
     @property
     def aws_enabled(self) -> bool:
@@ -177,6 +181,13 @@ def load_config(
             file=sys.stderr,
         )
 
+    admin_token = merged.get("ADMIN_TOKEN", "").strip()
+    if admin_token and len(admin_token) < MIN_ADMIN_TOKEN_LENGTH:
+        raise ConfigError(
+            f"ADMIN_TOKEN must be at least {MIN_ADMIN_TOKEN_LENGTH} characters (it guards the AWS keys). "
+            'Generate one with:  python -c "import secrets; print(secrets.token_urlsafe(48))"'
+        )
+
     return Config(
         host=host,
         port=port,
@@ -192,4 +203,5 @@ def load_config(
         creatures_table=merged.get("DDB_CREATURES_TABLE", "").strip(),
         matches_table=merged.get("DDB_MATCHES_TABLE", "").strip(),
         image_url_ttl_s=_int_setting(merged, "IMAGE_URL_TTL_S", 3600),
+        admin_token=admin_token,
     )
