@@ -11,7 +11,8 @@
     "dev": "node --env-file-if-exists=../.env --env-file-if-exists=.env --watch index.js",
     "test": "node --test",
     "db:check": "node --env-file-if-exists=../.env --env-file-if-exists=.env scripts/check-connection.js",
-    "db:create-tables": "node --env-file-if-exists=../.env --env-file-if-exists=.env scripts/create-tables.js"
+    "db:create-tables": "node --env-file-if-exists=../.env --env-file-if-exists=.env scripts/create-tables.js",
+    "s3:cors": "node --env-file-if-exists=../.env --env-file-if-exists=.env scripts/set-bucket-cors.js"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1182.0",

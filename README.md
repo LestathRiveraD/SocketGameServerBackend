@@ -71,6 +71,7 @@ Tables, bucket and IAM policy: see issue "AWS setup". With admin credentials in 
 ```bash
 cd db && npm install
 npm run db:create-tables   # creates sketchmon-users, sketchmon-creatures, sketchmon-matches if missing
+npm run s3:cors            # GET/HEAD CORS on the bucket (battle sprite cut-outs, web Share)
 npm run db:check           # with the sketchmon-server keys: can we reach the tables and the bucket?
 ```
 
