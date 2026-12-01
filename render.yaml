@@ -1,0 +1,52 @@
+# Render Blueprint: the game server and the REST API as two web services sharing one env group.
+# Render dashboard -> New -> Blueprint -> this repo. Fill in the `sync: false` values when asked
+# (JWT_SECRET: a fresh 64-char secret, never the local one; AWS keys of sketchmon-server).
+envVarGroups:
+  - name: sketchmon-shared
+    envVars:
+      - key: JWT_SECRET
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_REGION
+        value: us-west-1
+      - key: DDB_USERS_TABLE
+        value: sketchmon-users
+      - key: DDB_CREATURES_TABLE
+        value: sketchmon-creatures
+      - key: DDB_MATCHES_TABLE
+        value: sketchmon-matches
+      - key: S3_BUCKET
+        value: sketchmon-drawings-heterogeneas
+
+services:
+  - type: web
+    name: sketchmon-game
+    runtime: python
+    plan: free
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m server
+    healthCheckPath: /health
+    envVars:
+      - fromGroup: sketchmon-shared
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: ALLOW_DEV_LOGIN
+        value: "0"
+
+  - type: web
+    name: sketchmon-api
+    runtime: node
+    plan: free
+    region: oregon
+    rootDir: db
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - fromGroup: sketchmon-shared
+      - key: NODE_VERSION
+        value: "22"
