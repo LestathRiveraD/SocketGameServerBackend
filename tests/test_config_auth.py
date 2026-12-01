@@ -156,3 +156,17 @@ def test_missing_secret_error_names_the_file(tmp_path, monkeypatch):
     (tmp_path / ".env").write_text("JWT_SECRET=\n")
     with pytest.raises(ConfigError, match="exists but has no JWT_SECRET"):
         load_config(dotenv_path=tmp_path / ".env")
+
+
+def test_shell_override_of_dotenv_is_reported(tmp_path, monkeypatch, capsys):
+    f = tmp_path / ".env"
+    f.write_text("JWT_SECRET=" + "z" * 40 + "\nAWS_REGION=us-west-2\nAWS_SECRET_ACCESS_KEY=fromfile\n")
+    monkeypatch.setenv("AWS_REGION", "us-west-1")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fromshell")
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    monkeypatch.delenv("PORT", raising=False)
+    config = load_config(dotenv_path=f)
+    assert config.aws_region == "us-west-1"  # the shell still wins (Render relies on that)
+    err = capsys.readouterr().err
+    assert "AWS_REGION (shell: us-west-1, .env: us-west-2)" in err and "AWS_SECRET_ACCESS_KEY" in err
+    assert "fromshell" not in err and "fromfile" not in err

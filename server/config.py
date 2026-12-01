@@ -83,6 +83,21 @@ def read_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+def _warn_overrides(from_file: Mapping[str, str], shell: Mapping[str, str]) -> None:
+    """A shell variable silently beating .env (e.g. a leftover AWS_REGION) is hard to spot."""
+    keys = [k for k, v in from_file.items() if v and k in shell and shell[k] != v]
+    if not keys:
+        return
+    shown = [
+        f"AWS_REGION (shell: {shell[k]}, .env: {from_file[k]})" if k == "AWS_REGION" else k for k in keys
+    ]
+    print(
+        "warning: these variables are set in your shell and override .env: " + ", ".join(shown)
+        + ".\n         PowerShell: Remove-Item Env:NAME  (macOS/Linux: unset NAME) to use the .env values.",
+        file=sys.stderr,
+    )
+
+
 def _int_setting(values: Mapping[str, str], name: str, default: int) -> int:
     raw = values.get(name, "").strip()
     if not raw:
@@ -107,7 +122,10 @@ def load_config(
     if env is None:
         # Real environment variables win over the file, but an empty one (e.g. after
         # `$env:JWT_SECRET=""` in PowerShell) must not hide the value in .env.
-        merged = {**read_dotenv(path), **{k: v for k, v in os.environ.items() if v.strip()}}
+        from_file = read_dotenv(path)
+        shell = {k: v for k, v in os.environ.items() if v.strip()}
+        merged = {**from_file, **shell}
+        _warn_overrides(from_file, shell)
     else:
         merged = dict(env)
 

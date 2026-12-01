@@ -27,13 +27,23 @@ export function parseEnv(text) {
     return values
 }
 
-export function loadEnvFiles(files = [join(DB_DIR, "..", ".env"), join(DB_DIR, ".env")], env = process.env) {
+export function loadEnvFiles(files = [join(DB_DIR, "..", ".env"), join(DB_DIR, ".env")], env = process.env, { warn = !process.env.RENDER } = {}) {
     const fromFiles = {}
     for (const file of files) {
         if (existsSync(file)) Object.assign(fromFiles, parseEnv(readFileSync(file, "utf8")))
     }
+    const overridden = []
     for (const [key, value] of Object.entries(fromFiles)) {
         if (env[key] === undefined || env[key] === "") env[key] = value
+        else if (env[key] !== value && value !== "") overridden.push(key)
+    }
+    if (overridden.length && warn) {
+        // Only names (and the region, which isn't secret) are printed, never key values.
+        const shown = overridden.map((k) => (k === "AWS_REGION" ? `AWS_REGION (shell: ${env[k]}, .env: ${fromFiles[k]})` : k))
+        console.warn(
+            `warning: these variables are set in your shell and override .env: ${shown.join(", ")}.\n` +
+                "         PowerShell: Remove-Item Env:NAME  (macOS/Linux: unset NAME) to use the .env values.",
+        )
     }
     return fromFiles
 }

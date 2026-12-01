@@ -18,9 +18,21 @@ describe("env files", () => {
         writeFileSync(join(dir, "root.env"), "A=root\nB=root\nC=root\nD=root\n")
         writeFileSync(join(dir, "db.env"), "B=db\nC=db\n")
         const env = { C: "real", D: "" }
-        loadEnvFiles([join(dir, "root.env"), join(dir, "db.env"), join(dir, "missing.env")], env)
+        loadEnvFiles([join(dir, "root.env"), join(dir, "db.env"), join(dir, "missing.env")], env, { warn: false })
         assert.deepEqual(env, { A: "root", B: "db", C: "real", D: "root" })
     })
+})
+
+test("warns when the shell overrides .env, without printing secret values", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "env-"))
+    writeFileSync(join(dir, ".env"), "AWS_REGION=us-west-2\nAWS_SECRET_ACCESS_KEY=fromfile\n")
+    const lines = []
+    t.mock.method(console, "warn", (msg) => lines.push(msg))
+    const env = { AWS_REGION: "us-west-1", AWS_SECRET_ACCESS_KEY: "fromshell" }
+    loadEnvFiles([join(dir, ".env")], env, { warn: true })
+    assert.equal(env.AWS_REGION, "us-west-1")
+    assert.match(lines[0], /AWS_REGION \(shell: us-west-1, \.env: us-west-2\), AWS_SECRET_ACCESS_KEY/)
+    assert.ok(!lines[0].includes("fromshell") && !lines[0].includes("fromfile"))
 })
 
 describe("AWS error hints", () => {
