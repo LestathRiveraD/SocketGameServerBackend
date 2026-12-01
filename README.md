@@ -1,7 +1,11 @@
-# Sketchmon game server
+# Sketchmon backend
 
-Python Socket.IO server for Sketchmon (spec: `docs/SPEC.md` in the sketchmon repo, sections 2, 5 and 6).
-It runs live matches in memory; accounts and the gallery live behind the REST API (Role D).
+Two services in one repo (spec: `docs/SPEC.md` in the sketchmon repo; decisions of Dec 1 in the Claude project's `aws-rest-decisions.md`):
+
+- **Game server** (`server/`, Python): Socket.IO, runs live matches in memory, stores drawings in S3 and saves finished matches to DynamoDB.
+- **REST API** (`db/`, Node/Express): accounts (`/api/auth/*`, `/api/me`) and the creature gallery (`/api/gallery`).
+
+Both read the same `.env` (repo root) and sign/verify the same JWTs.
 
 - Transport: `python-socketio` (ASGI) served by `uvicorn`. Clients use `socket.io-client` 4.x.
 - Auth: every socket connects with `io(SOCKET_URL, { auth: { token } })`; the JWT (HS256, `JWT_SECRET`, payload `{ sub, username }`) is checked on connect. Bad tokens are refused with `UNAUTHORIZED`.
@@ -18,17 +22,77 @@ server/
   auth.py            JWT verify / mint
   sessions.py        socket <-> user map (one live socket per user)
   acks.py            ok() / fail(), ErrorCode, @handler(Model) validation
+  images.py          drawing checks; in-memory store (dev) and S3ImageStore
+  match_store.py     finished match -> DynamoDB (BatchWriteItem)
+  aws.py             builds the AWS stores from the config (only when configured)
   game/
     rules.py         constants loaded from contract/rules.json
     room.py          Room, Player, Creature
-    room_manager.py  create / join / leave / start, empty-room cleanup
+    room_manager.py  create / join / leave / start, disconnects, empty-room cleanup
+    flow.py          match state machine: prompt, draw, battle, results, forfeits
+    battle.py        pure turn resolver (port of packages/shared/src/battle.ts)
     view.py          build_room_state(room, user_id) -> RoomState JSON
 contract/rules.json  generated, do not edit (see below)
 scripts/mint_token.py
 tests/
+db/                  REST API (Node 22.9+, Express 5)
+  index.js           wiring (AWS clients)
+  src/               config, app, routes, repositories, storage
+  scripts/           db:create-tables, db:check
+  test/              node --test
+render.yaml          Render Blueprint for both services
 legacy/              the old TCP chat server, kept for reference only (not run, not tested)
-db/                  Node DynamoDB connection check (Role D)
 ```
+
+## Configuration
+
+One `.env` at the repo root (copy `.env.example`); on Render the `sketchmon-shared` env group in `render.yaml`.
+
+| Variable | Game server | REST API | Value |
+| --- | --- | --- | --- |
+| `JWT_SECRET` | ✅ | ✅ | same 64 random chars on both |
+| `AWS_REGION` | ✅ | ✅ | `us-west-2` |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | ✅ | ✅ | Learner Lab credentials (*AWS Details*); expire after each lab session |
+| `DDB_USERS_TABLE` | — | ✅ | `sketchmon-users` |
+| `DDB_CREATURES_TABLE` | ✅ | ✅ | `sketchmon-creatures` |
+| `DDB_MATCHES_TABLE` | ✅ | ✅ | `sketchmon-matches` |
+| `S3_BUCKET` | ✅ | ✅ | `sketchmon-drawings-heterogeneas` |
+| `PORT` | 5000 | 3000 | Render sets it; leave it out of the shared `.env` |
+| `ALLOW_DEV_LOGIN` | ✅ | — | `0` on Render |
+| `PUBLIC_URL` | optional | — | only for the in-memory image store |
+| `IMAGE_URL_TTL_S` | optional | optional | presigned URL lifetime, default 3600 |
+
+Without `S3_BUCKET` the game server keeps drawings in memory, and without the `DDB_*` tables it doesn't save matches: CI and offline dev need no AWS. JWTs are HS256 `{ sub: userId, username }`, 7 days.
+
+## AWS setup (once)
+
+The team uses an **AWS Academy Learner Lab** account, region **us-west-2** (the lab only allows us-east-1 and us-west-2).
+
+- Credentials: Learner Lab → *Start Lab* → *AWS Details* → *AWS CLI: Show*. Copy `aws_access_key_id`, `aws_secret_access_key` and `aws_session_token` into `.env` as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. They expire when the lab session ends (about 4 h): copy all three again after each *Start Lab* (locally and in Render's `sketchmon-shared` env group).
+- The lab blocks creating IAM users, so there is no `sketchmon-server` user: both services use the lab credentials.
+- Tables and the bucket stay between lab sessions.
+
+```bash
+cd db && npm install
+npm run db:create-tables   # creates sketchmon-users, sketchmon-creatures, sketchmon-matches if missing
+npm run s3:cors            # GET/HEAD CORS on the bucket (battle sprite cut-outs, web Share)
+npm run db:check           # can we reach the tables and the bucket?
+```
+
+The bucket itself (`sketchmon-drawings-heterogeneas`, us-west-2, Block Public Access on) is created once in the S3 console. Every script prints which credentials and region it uses, and a `hint:` line when AWS refuses.
+
+## REST API (db/)
+
+| Method + path | Auth | Returns |
+| --- | --- | --- |
+| `GET /health` | no | `{ ok: true }` |
+| `POST /api/auth/register { username, password }` | no | 201 `{ token, user: { userId, username } }`; 400; 409 taken |
+| `POST /api/auth/login { username, password }` | no | `{ token, user }`; 401 |
+| `GET /api/me` | Bearer | `{ userId, username }` |
+| `GET /api/gallery?type=rock\|paper\|scissors` | Bearer | `{ creatures: GalleryCreature[] }`, newest first, presigned `imageUrl` |
+| `GET /api/gallery/stats` | Bearer | `{ matches, wins, creatures }` |
+
+Errors are `{ error: "<message>" }`. Run it: `cd db && npm install && npm start` (port 3000), tests: `npm test`. Node 20+; the service and its scripts load `../.env` and `db/.env` themselves, and AWS failures print a `hint:` line saying what to fix (missing/expired/invalid keys, denied region, unreachable AWS).
 
 ## Run it locally
 
@@ -73,12 +137,14 @@ Drawings are kept **in memory** and served at `GET /images/{matchId}/{creatureId
 
 ## Dev test: a full 4-player match
 
-1. Server: `.env` with a `JWT_SECRET` and `ALLOW_DEV_LOGIN=1`, then `python -m server` (port 5000).
-2. Web (sketchmon repo): `apps/web/.env.local` with `VITE_USE_MOCK=false` and `VITE_SOCKET_URL=http://localhost:5000`, then `npm run dev:web`.
-3. Open 4 tabs (tokens are per tab), log in as `test1`–`test4`, create a room in one and join from the others, start.
-4. Testing from other devices on your network: use your machine's LAN IP in `VITE_SOCKET_URL` (and `PUBLIC_URL` if images don't load).
+1. `.env` at the repo root filled in (see Configuration; AWS keys included).
+2. Game server: `python -m server` (port 5000). REST API: `cd db && npm start` (port 3000).
+3. Web (sketchmon repo): `npm run dev:web` (defaults: REST on :3000, sockets on :5000).
+4. Open 4 tabs (tokens are per tab), register `test1`–`test4`, create a room in one and join from the others, start.
+5. After Results, each player's Gallery shows their 3 new creatures, loaded from S3.
+6. Other devices on your network: start the game server with `--host 0.0.0.0` and use your machine's LAN IP in the web app's `VITE_SERVER_URL` / `VITE_SOCKET_URL`.
 
-Matches are not saved yet (no DynamoDB/S3); the gallery stays empty.
+Shared AWS resources: test matches show up in the demo gallery, so test with throwaway accounts.
 
 ## Keeping rules in sync
 
@@ -92,8 +158,8 @@ Copy that file here whenever `rules.ts` changes. `tests/test_rooms.py` checks th
 
 ## CI
 
-`.github/workflows/tests.yml` runs `pytest` on Python 3.12 for every PR and push to `master`.
+`.github/workflows/tests.yml` runs `pytest` (Python 3.12) and the REST API's `npm test` (Node 22) for every PR and push to `master`. Neither touches AWS (Stubber / in-memory fakes).
 
 ## Deploy (Render)
 
-Start command `python -m server`, health check path `/health`, env vars `JWT_SECRET` (same as the REST API) and nothing else; Render sets `PORT` and the server then binds `0.0.0.0`.
+`render.yaml` describes both services (`sketchmon-game`, `sketchmon-api`) and the shared env group: Render dashboard → New → Blueprint → this repo, then fill in `JWT_SECRET` (a fresh one) and the AWS keys. Render sets `PORT`; the game server then binds `0.0.0.0`. `ALLOW_DEV_LOGIN` stays `0`. The free tier sleeps when idle: open both `/health` URLs a few minutes before a demo.

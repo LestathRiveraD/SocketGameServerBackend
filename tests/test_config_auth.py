@@ -120,3 +120,53 @@ def test_new_socket_replaces_old_one():
     assert s.detach("sid2") == (USER, True)
     assert not s.is_online(USER.user_id)
     assert s.detach("unknown") == (None, False)
+
+
+def test_read_dotenv_windows_encodings(tmp_path):
+    body = "JWT_SECRET=" + "k" * 40 + "\r\nALLOW_DEV_LOGIN=1\r\n"
+    expected = {"JWT_SECRET": "k" * 40, "ALLOW_DEV_LOGIN": "1"}
+    for name, data in {
+        "utf8-bom": body.encode("utf-8-sig"),
+        "utf16": body.encode("utf-16"),  # PowerShell 5 `>` redirection
+        "plain": body.encode("utf-8"),
+    }.items():
+        f = tmp_path / name
+        f.write_bytes(data)
+        assert read_dotenv(f) == expected, name
+
+
+def test_read_dotenv_export_prefix(tmp_path):
+    f = tmp_path / ".env"
+    f.write_text("export JWT_SECRET=abc\n")
+    assert read_dotenv(f) == {"JWT_SECRET": "abc"}
+
+
+def test_empty_env_var_does_not_hide_dotenv(tmp_path, monkeypatch):
+    f = tmp_path / ".env"
+    f.write_text("JWT_SECRET=" + "z" * 40 + "\n")
+    monkeypatch.setenv("JWT_SECRET", "")
+    monkeypatch.delenv("PORT", raising=False)
+    assert load_config(dotenv_path=f).jwt_secret == "z" * 40
+
+
+def test_missing_secret_error_names_the_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    with pytest.raises(ConfigError, match="no .env file at"):
+        load_config(dotenv_path=tmp_path / ".env")
+    (tmp_path / ".env").write_text("JWT_SECRET=\n")
+    with pytest.raises(ConfigError, match="exists but has no JWT_SECRET"):
+        load_config(dotenv_path=tmp_path / ".env")
+
+
+def test_shell_override_of_dotenv_is_reported(tmp_path, monkeypatch, capsys):
+    f = tmp_path / ".env"
+    f.write_text("JWT_SECRET=" + "z" * 40 + "\nAWS_REGION=us-west-2\nAWS_SECRET_ACCESS_KEY=fromfile\n")
+    monkeypatch.setenv("AWS_REGION", "us-west-1")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fromshell")
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    monkeypatch.delenv("PORT", raising=False)
+    config = load_config(dotenv_path=f)
+    assert config.aws_region == "us-west-1"  # the shell still wins (Render relies on that)
+    err = capsys.readouterr().err
+    assert "AWS_REGION (shell: us-west-1, .env: us-west-2)" in err and "AWS_SECRET_ACCESS_KEY" in err
+    assert "fromshell" not in err and "fromfile" not in err

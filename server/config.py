@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -34,10 +34,34 @@ class Config:
     # Base URL clients load drawings from (GET /images/...). Empty = taken from each socket's
     # handshake (scheme + Host), which works locally and behind Render's proxy.
     public_url: str = ""
+    # AWS (issue "Shared env and JWT contract"). Empty = that part runs without AWS:
+    # no S3_BUCKET -> drawings in memory; no DDB_* tables -> finished matches aren't saved.
+    aws_region: str = "us-west-2"
+    aws_access_key_id: str = field(default="", repr=False)
+    aws_secret_access_key: str = field(default="", repr=False)
+    # Temporary credentials (key ids starting ASIA, e.g. AWS Academy / SSO) also need this.
+    aws_session_token: str = field(default="", repr=False)
+    s3_bucket: str = ""
+    creatures_table: str = ""
+    matches_table: str = ""
+    image_url_ttl_s: int = 3600
+
+    @property
+    def aws_enabled(self) -> bool:
+        return bool(self.s3_bucket or (self.creatures_table and self.matches_table))
 
 
 def _truthy(value: Optional[str]) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _read_text_any(path: Path) -> str:
+    """Windows editors and PowerShell often write a BOM (UTF-8) or UTF-16; a UTF-8 BOM would
+    otherwise end up glued to the first key ("\ufeffJWT_SECRET")."""
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    return data.decode("utf-8-sig")
 
 
 def read_dotenv(path: Path) -> dict[str, str]:
@@ -45,8 +69,10 @@ def read_dotenv(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
     if not path.is_file():
         return values
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in _read_text_any(path).splitlines():
         line = raw.strip()
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
@@ -57,6 +83,34 @@ def read_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+def _warn_overrides(from_file: Mapping[str, str], shell: Mapping[str, str]) -> None:
+    """A shell variable silently beating .env (e.g. a leftover AWS_REGION) is hard to spot."""
+    keys = [k for k, v in from_file.items() if v and k in shell and shell[k] != v]
+    if not keys:
+        return
+    shown = [
+        f"AWS_REGION (shell: {shell[k]}, .env: {from_file[k]})" if k == "AWS_REGION" else k for k in keys
+    ]
+    print(
+        "warning: these variables are set in your shell and override .env: " + ", ".join(shown)
+        + ".\n         PowerShell: Remove-Item Env:NAME  (macOS/Linux: unset NAME) to use the .env values.",
+        file=sys.stderr,
+    )
+
+
+def _int_setting(values: Mapping[str, str], name: str, default: int) -> int:
+    raw = values.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a whole number, got {raw!r}.") from exc
+    if value <= 0:
+        raise ConfigError(f"{name} must be positive, got {value}.")
+    return value
+
+
 def load_config(
     env: Optional[Mapping[str, str]] = None,
     cli_host: Optional[str] = None,
@@ -64,15 +118,27 @@ def load_config(
     dotenv_path: Optional[Path] = None,
 ) -> Config:
     """Builds the Config. PORT from the environment wins over --port (Render sets PORT)."""
+    path = dotenv_path or ROOT / ".env"
     if env is None:
-        merged = {**read_dotenv(dotenv_path or ROOT / ".env"), **os.environ}
+        # Real environment variables win over the file, but an empty one (e.g. after
+        # `$env:JWT_SECRET=""` in PowerShell) must not hide the value in .env.
+        from_file = read_dotenv(path)
+        shell = {k: v for k, v in os.environ.items() if v.strip()}
+        merged = {**from_file, **shell}
+        _warn_overrides(from_file, shell)
     else:
         merged = dict(env)
 
     secret = merged.get("JWT_SECRET", "").strip()
     if not secret:
+        where = (
+            f"{path} exists but has no JWT_SECRET value"
+            if path.is_file()
+            else f"no .env file at {path}"
+        )
         raise ConfigError(
-            "JWT_SECRET is not set. Put it in the environment or in a .env file "
+            f"JWT_SECRET is not set ({where}). Copy .env.example to .env in the repo root "
+            "and fill in JWT_SECRET, or set it in the environment "
             "(it must match the secret of whatever issues the tokens)."
         )
     if len(secret) < MIN_SECRET_LENGTH:
@@ -118,4 +184,12 @@ def load_config(
         allow_dev_login=allow_dev_login,
         room_empty_ttl_s=ttl,
         public_url=merged.get("PUBLIC_URL", "").strip().rstrip("/"),
+        aws_region=merged.get("AWS_REGION", "").strip() or "us-west-2",
+        aws_access_key_id=merged.get("AWS_ACCESS_KEY_ID", "").strip(),
+        aws_secret_access_key=merged.get("AWS_SECRET_ACCESS_KEY", "").strip(),
+        aws_session_token=merged.get("AWS_SESSION_TOKEN", "").strip(),
+        s3_bucket=merged.get("S3_BUCKET", "").strip(),
+        creatures_table=merged.get("DDB_CREATURES_TABLE", "").strip(),
+        matches_table=merged.get("DDB_MATCHES_TABLE", "").strip(),
+        image_url_ttl_s=_int_setting(merged, "IMAGE_URL_TTL_S", 3600),
     )

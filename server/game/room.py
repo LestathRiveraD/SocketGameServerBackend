@@ -40,6 +40,8 @@ class Creature:
     str: int
     spd: int
     image_url: str
+    image_key: str = ""  # where the drawing is stored (S3 key, or the in-memory store's key)
+    created_at: int = 0  # epoch ms, when it was submitted
 
 
 @dataclass
@@ -66,6 +68,7 @@ class Room:
     players: dict[int, Player] = field(default_factory=dict)  # seat -> player
     creatures: list[Creature] = field(default_factory=list)
     prompts: dict[str, str] = field(default_factory=dict)  # author user_id -> prompt text
+    started_at: int = 0  # epoch ms the current match started (prompt phase)
     match_id: str = ""  # new for every match (Play again too); prefixes the drawing keys
     rolled: dict[str, dict[str, int]] = field(default_factory=dict)  # this round, by drawer
     battle: Optional[BattleRuntime] = None

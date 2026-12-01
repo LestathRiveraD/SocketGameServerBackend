@@ -19,6 +19,8 @@ from typing import Any, Callable, Optional
 
 from ..acks import GameError
 from . import rules
+from dataclasses import dataclass
+
 from ..images import BLANK_PNG, ImageStore, decode_drawing
 from .battle import BattleSnapshot, resolve_turn, timer_winners
 from .room import BattleRuntime, Creature, Room
@@ -29,6 +31,19 @@ TYPES: tuple[str, ...] = ("rock", "paper", "scissors")
 # PLAYBACK_TAIL_MS). The next turn's 30 s only starts after it, so nobody times out mid-animation.
 PLAYBACK_MS_PER_EVENT = 800
 PLAYBACK_TAIL_MS = 400
+
+
+@dataclass(frozen=True)
+class PreparedDrawing:
+    """A checked drawing:submit, before its image is stored (see MatchFlow.prepare_drawing)."""
+
+    round: int
+    name: str
+    type: str
+    data: bytes
+    ext: str
+    creature_id: str
+    key: str
 
 
 def playback_ms(event_count: int) -> int:
@@ -105,6 +120,7 @@ class MatchFlow:
         if room.match_id:
             self.images.drop_match(room.match_id)
         room.match_id = uuid.uuid4().hex
+        room.started_at = self.now_ms()
         room.prompts = {}
         room.rolled = {}
         room.creatures = []
@@ -190,14 +206,12 @@ class MatchFlow:
             room.rolled[user_id] = self._roll_stats()
         return dict(room.rolled[user_id])
 
-    def submit_drawing(
+    def prepare_drawing(
         self, room: Room, user_id: str, round_: int, name: str, type_: str, image: str
-    ) -> Creature:
-        player = self._require_draw_round(room, user_id, round_)
-        if player.done:
-            raise GameError("ALREADY_SUBMITTED", "You already submitted this round.")
-        if user_id not in room.rolled:
-            raise GameError("NOT_ROLLED", "Roll your stats first.")
+    ) -> PreparedDrawing:
+        """Checks a drawing:submit and decodes its image, without changing the room. The socket
+        layer then stores the image (S3 upload, awaited) and calls `commit_drawing`."""
+        self._check_can_submit(room, user_id, round_)
         name = name.strip()
         lo, hi = rules.LIMITS["nameMin"], rules.LIMITS["nameMax"]
         if not lo <= len(name) <= hi:
@@ -205,19 +219,55 @@ class MatchFlow:
         if type_ not in TYPES:
             raise GameError("INVALID_PAYLOAD", "Pick rock, paper or scissors.")
         data, ext = decode_drawing(image)
-        creature = self._add_creature(room, user_id, name, type_, data, ext)
+        creature_id = uuid.uuid4().hex
+        key = self.images.key(room.match_id, creature_id, ext)
+        return PreparedDrawing(round_, name, type_, data, ext, creature_id, key)
+
+    def commit_drawing(self, room: Room, user_id: str, prepared: PreparedDrawing) -> Creature:
+        """Adds the creature once its image is stored. Checks again: the round may have ended
+        (timer, forfeit) while the upload was running."""
+        self._check_can_submit(room, user_id, prepared.round)
+        creature = self._add_creature(
+            room, user_id, prepared.name, prepared.type, prepared.data, prepared.ext,
+            creature_id=prepared.creature_id, key=prepared.key, stored=True,
+        )
         if all(p.done for p in room.in_match()):
             self._end_draw_round(room)
         return creature
 
+    def submit_drawing(
+        self, room: Room, user_id: str, round_: int, name: str, type_: str, image: str
+    ) -> Creature:
+        """prepare + store synchronously + commit (in-memory store, tests)."""
+        prepared = self.prepare_drawing(room, user_id, round_, name, type_, image)
+        self.images.put(prepared.key, prepared.data, prepared.ext)
+        return self.commit_drawing(room, user_id, prepared)
+
+    def _check_can_submit(self, room: Room, user_id: str, round_: int) -> None:
+        player = self._require_draw_round(room, user_id, round_)
+        if player.done:
+            raise GameError("ALREADY_SUBMITTED", "You already submitted this round.")
+        if user_id not in room.rolled:
+            raise GameError("NOT_ROLLED", "Roll your stats first.")
+
     def _add_creature(
-        self, room: Room, user_id: str, name: str, type_: str, data: bytes, ext: str
+        self,
+        room: Room,
+        user_id: str,
+        name: str,
+        type_: str,
+        data: bytes,
+        ext: str,
+        creature_id: Optional[str] = None,
+        key: Optional[str] = None,
+        stored: bool = False,
     ) -> Creature:
         author = self.prompt_author(room, user_id)
         stats = room.rolled.setdefault(user_id, self._roll_stats())
-        creature_id = uuid.uuid4().hex
-        key = self.images.key(room.match_id, creature_id, ext)
-        self.images.put(key, data, ext)
+        creature_id = creature_id or uuid.uuid4().hex
+        key = key or self.images.key(room.match_id, creature_id, ext)
+        if not stored:
+            self.images.put(key, data, ext)
         creature = Creature(
             id=creature_id,
             owner_id=user_id,
@@ -230,7 +280,9 @@ class MatchFlow:
             hp=stats["hp"],
             str=stats["str"],
             spd=stats["spd"],
-            image_url=f"{self.base_url_for(user_id)}/images/{key}",
+            image_url=self.images.url(key, self.base_url_for(user_id)),
+            image_key=key,
+            created_at=self.now_ms(),
         )
         room.creatures.append(creature)
         player = room.player(user_id)
