@@ -104,6 +104,15 @@ def test_unknown_or_malformed_code_is_room_not_found(mgr, bad):
     assert code_of(err) == "ROOM_NOT_FOUND"
 
 
+def test_room_not_found_only_echoes_well_formed_codes(mgr):
+    with pytest.raises(GameError) as err:
+        mgr.join(*USERS[0], "zzzz")
+    assert "ZZZZ" in err.value.message
+    with pytest.raises(GameError) as err:
+        mgr.join(*USERS[0], "x" * 5000)
+    assert "x" not in err.value.message
+
+
 def test_codes_are_normalised(mgr):
     room, _ = mgr.create(*USERS[0])
     joined, _ = mgr.join(*USERS[1], f"  {room.code.lower()} ")
@@ -215,11 +224,114 @@ def test_start_rules(mgr):
     assert code_of(err) == "ROOM_NOT_FOUND"
 
 
+def test_start_needs_everyone_connected(mgr):
+    room = full_room(mgr)
+    mgr.disconnect("u_test3")
+    with pytest.raises(GameError) as err:
+        mgr.start("u_test1")
+    assert code_of(err) == "NOT_ENOUGH_PLAYERS"
+    mgr.reconnect("u_test3")
+    assert mgr.start("u_test1").phase == "prompt"
+
+
 def test_set_connected_only_reports_changes(mgr):
     room = full_room(mgr)
     assert mgr.set_connected("u_test2", False) is room
     assert mgr.set_connected("u_test2", False) is None
     assert mgr.set_connected("u_nobody", False) is None
+
+
+# ---- disconnects (lobby grace, abandoned rooms) -------------------------------------------
+
+GRACE = rules.TIMERS_MS["reconnectGrace"] / 1000
+
+
+def pending_with(sched: FakeScheduler, delay: float):
+    return [h for h in sched.pending if h.delay == delay]
+
+
+def test_lobby_disconnect_drops_the_player_after_the_grace(mgr, sched):
+    room = full_room(mgr)
+    changed: list[Room] = []
+    mgr.on_change = changed.append
+    assert mgr.disconnect("u_test1") is room  # the host
+    assert room.player("u_test1").connected is False
+    [grace] = pending_with(sched, GRACE)
+    grace.callback()
+    assert room.player("u_test1") is None and mgr.room_of("u_test1") is None
+    assert room.player("u_test2").is_host  # host passes to the lowest occupied seat
+    assert changed == [room]  # the others get re-sent state
+
+
+def test_reconnect_within_the_grace_keeps_the_seat(mgr, sched):
+    room = full_room(mgr)
+    mgr.disconnect("u_test2")
+    assert mgr.reconnect("u_test2") is room
+    assert pending_with(sched, GRACE) == []
+    sched.fire_all()
+    assert room.player("u_test2").seat == 1 and room.player("u_test2").connected
+
+
+def test_rejoin_by_code_cancels_the_grace(mgr, sched):
+    room = full_room(mgr)
+    mgr.disconnect("u_test2")
+    mgr.join(*USERS[1], room.code)
+    assert pending_with(sched, GRACE) == []
+
+
+def test_last_lobby_player_dropped_leaves_an_empty_room_that_is_deleted(mgr, sched):
+    room, _ = mgr.create(*USERS[0])
+    changed: list[Room] = []
+    mgr.on_change = changed.append
+    mgr.disconnect("u_test1")
+    pending_with(sched, GRACE)[0].callback()
+    assert room.is_empty() and changed == []  # nobody left to tell
+    sched.fire_all()
+    assert room.code not in mgr.rooms
+
+
+def test_mid_match_disconnect_keeps_the_seat(mgr, sched):
+    room = full_room(mgr)
+    mgr.start("u_test1")
+    mgr.disconnect("u_test2")
+    assert pending_with(sched, GRACE) == []  # forfeit rules come with the forfeit issue
+    assert sched.pending == []  # others are still connected: no cleanup
+    assert room.player("u_test2").seat == 1
+
+
+def test_abandoned_match_is_deleted_after_ttl(mgr, sched):
+    room = full_room(mgr)
+    mgr.start("u_test1")
+    for uid, _ in USERS[:4]:
+        mgr.disconnect(uid)
+    assert [h.delay for h in sched.pending] == [300]
+    sched.fire_all()
+    assert room.code not in mgr.rooms
+    assert all(mgr.room_of(uid) is None for uid, _ in USERS[:4])
+    # They can play again: a new room works normally.
+    new, changed = mgr.create(*USERS[0])
+    assert mgr.room_of("u_test1") is new and changed == []
+
+
+def test_reconnecting_cancels_the_abandoned_room_cleanup(mgr, sched):
+    room = full_room(mgr)
+    mgr.start("u_test1")
+    for uid, _ in USERS[:4]:
+        mgr.disconnect(uid)
+    mgr.reconnect("u_test3")
+    assert sched.pending == []
+    sched.fire_all()
+    assert room.code in mgr.rooms
+
+
+def test_leaving_while_everyone_else_is_disconnected_schedules_cleanup(mgr, sched):
+    room = full_room(mgr)
+    mgr.start("u_test1")
+    for uid in ("u_test2", "u_test3", "u_test4"):
+        mgr.disconnect(uid)
+    mgr.leave("u_test1")
+    sched.fire_all()
+    assert room.code not in mgr.rooms
 
 
 # ---- view ---------------------------------------------------------------------------------

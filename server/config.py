@@ -99,10 +99,19 @@ def load_config(
     except ValueError as exc:
         raise ConfigError(f"ROOM_EMPTY_TTL_S must be a number, got {ttl_raw!r}.") from exc
 
+    allow_dev_login = _truthy(merged.get("ALLOW_DEV_LOGIN"))
+    if allow_dev_login and env_port:
+        # PORT is set by hosts like Render, so this is most likely a deployed server.
+        print(
+            "warning: ALLOW_DEV_LOGIN is on and PORT is set. /dev/token gives a valid token to "
+            "anyone; turn it off on any public server.",
+            file=sys.stderr,
+        )
+
     return Config(
         host=host,
         port=port,
         jwt_secret=secret,
-        allow_dev_login=_truthy(merged.get("ALLOW_DEV_LOGIN")),
+        allow_dev_login=allow_dev_login,
         room_empty_ttl_s=ttl,
     )

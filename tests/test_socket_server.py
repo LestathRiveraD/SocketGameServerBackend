@@ -19,9 +19,11 @@ pytest.importorskip("pytest_asyncio")
 
 from server.app import create_app  # noqa: E402
 from server.auth import User, dev_user_id, mint_token  # noqa: E402
+from server.game.room_manager import RoomManager  # noqa: E402
 from tests.conftest import SECRET  # noqa: E402
 
 TIMEOUT = 3
+GRACE_S = 1.0  # lobby reconnect grace in these tests (15 s in production)
 
 
 def free_port() -> int:
@@ -33,7 +35,8 @@ def free_port() -> int:
 @pytest.fixture
 async def server(config):
     cfg = replace(config, port=free_port(), room_empty_ttl_s=0.3)
-    app, game = create_app(cfg)
+    manager = RoomManager(empty_room_ttl_s=cfg.room_empty_ttl_s, reconnect_grace_s=GRACE_S)
+    app, game = create_app(cfg, manager)
     uv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=cfg.port, log_level="warning", lifespan="off"))
     task = asyncio.create_task(uv.serve())
     for _ in range(200):
@@ -183,7 +186,7 @@ async def test_full_lobby_flow(server, clients):
     created = await p1.call("room:create")
     code = created["code"]
     assert created["ok"] and len(code) == 4 and not set(code) & {"I", "O"}
-    assert p1.state["code"] == code  # state arrives before the ack
+    assert (await p1.wait_for(lambda s: s["code"] == code))["players"][0]["isHost"]
 
     for p in (p2, p3, p4):
         assert await p.call("room:join", {"code": code.lower()}) == {"ok": True}
@@ -233,11 +236,32 @@ async def test_disconnect_flags_player_and_rejoin_restores(server, clients):
     await p2.sio.disconnect()
     await p1.wait_for(lambda s: not s["players"][1]["connected"])
 
-    back = await clients("test2")  # reconnects with a new socket
+    back = await clients("test2")  # reconnects with a new socket, within the grace
     await p1.wait_for(lambda s: s["players"][1]["connected"])
-    assert await back.call("room:join", {"code": code}) == {"ok": True}
+    # The server re-sends state on reconnect, without waiting for room:join (spec 5).
     state = await back.wait_for(lambda s: s["code"] == code)
-    assert state["players"][1]["userId"] == "u_test2"
+    assert state["players"][1]["userId"] == "u_test2" and state["me"] == {"userId": "u_test2"}
+    assert await back.call("room:join", {"code": code}) == {"ok": True}  # still idempotent
+
+
+async def test_lobby_disconnect_past_the_grace_frees_the_seat(server, clients):
+    p1, p2 = await clients("test1"), await clients("test2")
+    code = (await p1.call("room:create"))["code"]
+    await p2.call("room:join", {"code": code})
+    await p2.wait_for(lambda s: len(s["players"]) == 2)
+    await p1.sio.disconnect()  # the host drops and does not come back
+    state = await p2.wait_for(lambda s: len(s["players"]) == 1)
+    assert state["players"][0]["userId"] == "u_test2" and state["players"][0]["isHost"]
+
+
+async def test_start_needs_everyone_connected(server, clients):
+    players = [await clients(f"test{i}") for i in range(1, 5)]
+    code = (await players[0].call("room:create"))["code"]
+    for p in players[1:]:
+        await p.call("room:join", {"code": code})
+    await players[3].sio.disconnect()
+    await players[0].wait_for(lambda s: not s["players"][3]["connected"])
+    assert (await players[0].call("game:start"))["error"]["code"] == "NOT_ENOUGH_PLAYERS"
 
 
 async def test_empty_room_is_deleted(server, clients):
@@ -256,3 +280,5 @@ async def test_bad_payloads_get_invalid_payload(server, clients):
     assert res["ok"] is False and res["error"]["code"] == "INVALID_PAYLOAD"
     res = await p1.call("room:join", "KXRT")
     assert res["error"]["code"] == "INVALID_PAYLOAD"
+    res = await p1.call("room:join", {"code": "x" * 40})  # malformed but a string: not found
+    assert res["error"]["code"] == "ROOM_NOT_FOUND"

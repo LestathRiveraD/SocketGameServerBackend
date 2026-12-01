@@ -29,7 +29,11 @@ CORS_HEADERS = [
 ]
 
 
-async def _send_json(send: Send, status: int, body: Any) -> None:
+class BodyTooLarge(Exception):
+    """The request body is bigger than MAX_BODY_BYTES."""
+
+
+async def _send_json(send: Send, status: int, body: Any, head_only: bool = False) -> None:
     payload = json.dumps(body).encode("utf-8")
     headers = [
         (b"content-type", b"application/json"),
@@ -37,7 +41,8 @@ async def _send_json(send: Send, status: int, body: Any) -> None:
         *CORS_HEADERS,
     ]
     await send({"type": "http.response.start", "status": status, "headers": headers})
-    await send({"type": "http.response.body", "body": payload})
+    # HEAD gets the same headers (content-length included) but no body.
+    await send({"type": "http.response.body", "body": b"" if head_only else payload})
 
 
 async def _read_body(receive: Receive) -> bytes:
@@ -50,7 +55,7 @@ async def _read_body(receive: Receive) -> bytes:
         chunk = message.get("body", b"")
         size += len(chunk)
         if size > MAX_BODY_BYTES:
-            raise ValueError("Body too large")
+            raise BodyTooLarge()
         chunks.append(chunk)
         if not message.get("more_body", False):
             break
@@ -78,7 +83,7 @@ def create_http_app(config: Config) -> Callable[[Scope, Receive, Send], Awaitabl
             return
 
         if path == "/health" and method in ("GET", "HEAD"):
-            await _send_json(send, 200, {"ok": True})
+            await _send_json(send, 200, {"ok": True}, head_only=method == "HEAD")
             return
 
         if path == "/dev/token" and config.allow_dev_login:
@@ -95,7 +100,12 @@ def create_http_app(config: Config) -> Callable[[Scope, Receive, Send], Awaitabl
 
 async def _dev_token(config: Config, receive: Receive, send: Send) -> None:
     try:
-        body = json.loads(await _read_body(receive) or b"{}")
+        raw = await _read_body(receive)
+    except BodyTooLarge:
+        await _send_json(send, 413, {"error": f"Body must be at most {MAX_BODY_BYTES} bytes."})
+        return
+    try:
+        body = json.loads(raw or b"{}")
     except (ValueError, UnicodeDecodeError):
         await _send_json(send, 400, {"error": "Body must be JSON."})
         return

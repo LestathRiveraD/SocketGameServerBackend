@@ -11,7 +11,6 @@ import logging
 from typing import Any, Optional
 
 import socketio
-from pydantic import Field
 
 from .acks import Ack, EmptyPayload, GameError, Payload, handler, ok
 from .auth import AuthError, User, token_from_auth, verify_token
@@ -28,7 +27,8 @@ MAX_HTTP_BUFFER_SIZE = 1_000_000  # 1 MB, so drawing uploads (<= 400 KB as a dat
 
 
 class JoinPayload(Payload):
-    code: str = Field(max_length=16)
+    # Any string is accepted: a malformed code is answered with ROOM_NOT_FOUND, like an unknown one.
+    code: str
 
 
 class PingPayload(Payload):
@@ -42,6 +42,7 @@ class GameServer:
         self.config = config
         self.sessions = Sessions()
         self.rooms = manager or RoomManager(empty_room_ttl_s=config.room_empty_ttl_s)
+        self.rooms.on_change = self._on_timed_change
         self.sio = socketio.AsyncServer(
             async_mode="asgi",
             cors_allowed_origins="*",
@@ -67,6 +68,10 @@ class GameServer:
             seen.add(room.code)
             for player in room.seated():
                 await self.send_state(room, player.user_id)
+
+    def _on_timed_change(self, room: Room) -> None:
+        """A timer changed a room (e.g. a disconnected player was dropped from the lobby)."""
+        self.sio.start_background_task(self.broadcast, room)
 
     def _user(self, sid: str) -> User:
         user = self.sessions.user_for(sid)
@@ -102,10 +107,13 @@ class GameServer:
 
             room = self.rooms.room_of(user.user_id)
             if room is not None:
-                # Back in their room. Their own state follows when the client re-emits room:join
-                # (anything emitted to this socket before connect returns would be dropped).
+                # Back in their room (spec 5): re-attach and re-send state right away. Events sent
+                # before the connect handler returns reach the client before its "connect" event;
+                # socket.io-client buffers them and delivers them once connected.
                 await sio.enter_room(sid, room.code)
-                if self.rooms.set_connected(user.user_id, True) is not None:
+                changed = self.rooms.reconnect(user.user_id) is not None
+                await self.send_state(room, user.user_id)
+                if changed:
                     for p in room.seated():
                         if p.user_id != user.user_id:
                             await self.send_state(room, p.user_id)
@@ -115,8 +123,8 @@ class GameServer:
             user, was_current = self.sessions.detach(sid)
             if user is None or not was_current:
                 return  # unknown socket, or one that a newer connection replaced
-            # The 15 s reconnect grace and forfeit come in a later issue; for now just flag it.
-            await self.broadcast(self.rooms.set_connected(user.user_id, False))
+            # Flag it; in the lobby the player is dropped after the 15 s grace (see RoomManager).
+            await self.broadcast(self.rooms.disconnect(user.user_id))
 
         @sio.on("room:create")
         @handler(EmptyPayload)
