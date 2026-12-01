@@ -1,22 +1,14 @@
-import { DynamoDBClient, ListTablesCommand, } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb"
+import { createApp } from "./src/app.js"
+import { loadConfig } from "./src/config.js"
+import { createDynamoUserRepository } from "./src/repositories/dynamoUserRepository.js"
 
-const client = new DynamoDBClient({
-    region: process.env.AWS_REGION ?? "us-west-2",
+const config = loadConfig()
+
+const client = new DynamoDBClient({ region: config.awsRegion })
+const userRepository = createDynamoUserRepository({ client, tableName: config.usersTable })
+const app = createApp({ config, userRepository })
+
+app.listen(config.port, () => {
+    console.log(`API listening on http://localhost:${config.port}`)
 })
-
-async function main() {
-    try {
-        const response = await client.send(
-            new ListTablesCommand({})
-        )
-        console.log("Sucessfully connected to DynamoDB.")
-        console.log("Tables:", response.TableNames)
-    } catch (error) {
-        console.error("DynamoDB connection failed: ", error.message)
-        process.exitCode = 1
-    } finally {
-        client.destroy()
-    }
-}
-
-main()
