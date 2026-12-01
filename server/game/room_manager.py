@@ -23,7 +23,7 @@ from typing import Callable, Optional
 
 from ..acks import GameError
 from . import rules
-from .flow import Clock, MatchFlow, wall_clock_ms
+from .flow import Clock, MatchFlow, PreparedDrawing, wall_clock_ms
 from .room import Room
 
 # Outside a match (lobby, results) leaving just frees the seat; mid-match it is a forfeit.
@@ -205,6 +205,17 @@ class RoomManager:
     def act(self, user_id: str, turn: int, action: dict) -> Room:
         room = self.require_room(user_id)
         self.flow.act(room, user_id, turn, action)
+        return room
+
+    def prepare_drawing(
+        self, user_id: str, round_: int, name: str, type_: str, image: str
+    ) -> PreparedDrawing:
+        room = self.require_room(user_id)
+        return self.flow.prepare_drawing(room, user_id, round_, name, type_, image)
+
+    def commit_drawing(self, user_id: str, prepared: PreparedDrawing) -> Room:
+        room = self.require_room(user_id)
+        self.flow.commit_drawing(room, user_id, prepared)
         return room
 
     def submit_drawing(

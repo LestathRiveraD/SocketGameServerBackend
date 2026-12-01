@@ -21,6 +21,7 @@ from .game.room import Room
 from .game.room_manager import RoomManager
 from .game.view import build_room_state
 from .http_app import create_http_app
+from .images import UploadError
 from .sessions import Sessions
 
 log = logging.getLogger("sketchmon")
@@ -243,9 +244,14 @@ class GameServer:
         @handler(DrawingPayload)
         async def drawing_submit(sid: str, payload: DrawingPayload) -> Ack:
             user = self._user(sid)
-            room = self.rooms.submit_drawing(
+            prepared = self.rooms.prepare_drawing(
                 user.user_id, payload.round, payload.name, payload.type, payload.image
             )
+            try:
+                await self.rooms.flow.images.upload(prepared.key, prepared.data, prepared.ext)
+            except UploadError as exc:
+                raise GameError("INTERNAL", "Couldn't save your drawing, try again.") from exc
+            room = self.rooms.commit_drawing(user.user_id, prepared)
             await self.broadcast(room)
             return ok()
 
@@ -273,8 +279,19 @@ class GameServer:
                 return ok(pong=payload.n)
 
 
-def create_app(config: Config, manager: Optional[RoomManager] = None) -> tuple[Any, GameServer]:
+def create_app(
+    config: Config, manager: Optional[RoomManager] = None, aws_session: Any = None
+) -> tuple[Any, GameServer]:
     game = GameServer(config, manager)
+    if config.aws_enabled:
+        from .aws import build_aws
+
+        images, matches = build_aws(config, aws_session)
+        flow = game.rooms.flow
+        if images is not None:
+            flow.images = images  # S3: uploads + presigned URLs; /images/... then answers 404
+        if matches is not None:
+            flow.on_match_end = lambda room: matches.save_room(room, flow.now_ms())
     http = create_http_app(config, images=game.rooms.flow.images)
     asgi = socketio.ASGIApp(game.sio, other_asgi_app=http)
     return asgi, game

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -34,6 +34,19 @@ class Config:
     # Base URL clients load drawings from (GET /images/...). Empty = taken from each socket's
     # handshake (scheme + Host), which works locally and behind Render's proxy.
     public_url: str = ""
+    # AWS (issue "Shared env and JWT contract"). Empty = that part runs without AWS:
+    # no S3_BUCKET -> drawings in memory; no DDB_* tables -> finished matches aren't saved.
+    aws_region: str = "us-west-1"
+    aws_access_key_id: str = field(default="", repr=False)
+    aws_secret_access_key: str = field(default="", repr=False)
+    s3_bucket: str = ""
+    creatures_table: str = ""
+    matches_table: str = ""
+    image_url_ttl_s: int = 3600
+
+    @property
+    def aws_enabled(self) -> bool:
+        return bool(self.s3_bucket or (self.creatures_table and self.matches_table))
 
 
 def _truthy(value: Optional[str]) -> bool:
@@ -66,6 +79,19 @@ def read_dotenv(path: Path) -> dict[str, str]:
             value = value[1:-1]
         values[key.strip()] = value
     return values
+
+
+def _int_setting(values: Mapping[str, str], name: str, default: int) -> int:
+    raw = values.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a whole number, got {raw!r}.") from exc
+    if value <= 0:
+        raise ConfigError(f"{name} must be positive, got {value}.")
+    return value
 
 
 def load_config(
@@ -138,4 +164,11 @@ def load_config(
         allow_dev_login=allow_dev_login,
         room_empty_ttl_s=ttl,
         public_url=merged.get("PUBLIC_URL", "").strip().rstrip("/"),
+        aws_region=merged.get("AWS_REGION", "").strip() or "us-west-1",
+        aws_access_key_id=merged.get("AWS_ACCESS_KEY_ID", "").strip(),
+        aws_secret_access_key=merged.get("AWS_SECRET_ACCESS_KEY", "").strip(),
+        s3_bucket=merged.get("S3_BUCKET", "").strip(),
+        creatures_table=merged.get("DDB_CREATURES_TABLE", "").strip(),
+        matches_table=merged.get("DDB_MATCHES_TABLE", "").strip(),
+        image_url_ttl_s=_int_setting(merged, "IMAGE_URL_TTL_S", 3600),
     )
