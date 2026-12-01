@@ -8,7 +8,7 @@ last state says.
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import socketio
 
@@ -35,6 +35,17 @@ class PromptPayload(Payload):
     text: str
 
 
+class RollPayload(Payload):
+    round: int
+
+
+class DrawingPayload(Payload):
+    round: int
+    name: str
+    type: Literal["rock", "paper", "scissors"]
+    image: str
+
+
 class PingPayload(Payload):
     n: int
 
@@ -47,6 +58,8 @@ class GameServer:
         self.sessions = Sessions()
         self.rooms = manager or RoomManager(empty_room_ttl_s=config.room_empty_ttl_s)
         self.rooms.on_change = self._on_timed_change
+        self._base_urls: dict[str, str] = {}  # user_id -> base URL from their latest handshake
+        self.rooms.flow.base_url_for = self.base_url_for
         self.sio = socketio.AsyncServer(
             async_mode="asgi",
             cors_allowed_origins="*",
@@ -61,7 +74,8 @@ class GameServer:
     async def send_state(self, room: Room, user_id: str) -> None:
         sid = self.sessions.sid_for(user_id)
         if sid is not None:
-            await self.sio.emit("room:state", build_room_state(room, user_id), to=sid)
+            state = build_room_state(room, user_id, self.rooms.flow.assignment)
+            await self.sio.emit("room:state", state, to=sid)
 
     async def broadcast(self, *rooms: Optional[Room]) -> None:
         """Sends each seated, connected player of each room their personalised room:state."""
@@ -76,6 +90,22 @@ class GameServer:
     def _on_timed_change(self, room: Room) -> None:
         """A timer changed a room (e.g. a disconnected player was dropped from the lobby)."""
         self.sio.start_background_task(self.broadcast, room)
+
+    def base_url_for(self, user_id: str) -> str:
+        """Where clients load drawings from: PUBLIC_URL, else the URL this user connected to."""
+        if self.config.public_url:
+            return self.config.public_url
+        return self._base_urls.get(user_id) or next(iter(self._base_urls.values()), "")
+
+    @staticmethod
+    def _base_url_from(environ: dict[str, Any]) -> str:
+        host = environ.get("HTTP_X_FORWARDED_HOST") or environ.get("HTTP_HOST") or ""
+        if not host:
+            return ""
+        proto = (environ.get("HTTP_X_FORWARDED_PROTO") or environ.get("wsgi.url_scheme") or "http")
+        proto = proto.split(",")[0].strip()
+        proto = {"wss": "https", "ws": "http"}.get(proto, proto)
+        return f"{proto}://{host.split(',')[0].strip()}"
 
     def _user(self, sid: str) -> User:
         user = self.sessions.user_for(sid)
@@ -105,6 +135,9 @@ class GameServer:
                 ) from exc
 
             previous = self.sessions.attach(sid, user)
+            base = self._base_url_from(environ)
+            if base:
+                self._base_urls[user.user_id] = base
             if previous is not None:
                 log.info("%s reconnected; dropping old socket %s", user.username, previous)
                 await sio.disconnect(previous)
@@ -177,6 +210,24 @@ class GameServer:
             await self.broadcast(self.rooms.submit_prompt(user.user_id, payload.text))
             return ok()
 
+        @sio.on("creature:roll")
+        @handler(RollPayload)
+        async def creature_roll(sid: str, payload: RollPayload) -> Ack:
+            user = self._user(sid)
+            room, stats = self.rooms.roll(user.user_id, payload.round)
+            await self.send_state(room, user.user_id)  # me.assignment.rolled
+            return ok(**stats)
+
+        @sio.on("drawing:submit")
+        @handler(DrawingPayload)
+        async def drawing_submit(sid: str, payload: DrawingPayload) -> Ack:
+            user = self._user(sid)
+            room = self.rooms.submit_drawing(
+                user.user_id, payload.round, payload.name, payload.type, payload.image
+            )
+            await self.broadcast(room)
+            return ok()
+
         if self.config.allow_dev_login:
 
             @sio.on("ping")
@@ -188,5 +239,6 @@ class GameServer:
 
 def create_app(config: Config, manager: Optional[RoomManager] = None) -> tuple[Any, GameServer]:
     game = GameServer(config, manager)
-    asgi = socketio.ASGIApp(game.sio, other_asgi_app=create_http_app(config))
+    http = create_http_app(config, images=game.rooms.flow.images)
+    asgi = socketio.ASGIApp(game.sio, other_asgi_app=http)
     return asgi, game

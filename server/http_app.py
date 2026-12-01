@@ -1,6 +1,7 @@
 """Plain-HTTP routes served next to Socket.IO on the same ASGI app.
 
 GET  /health      -> {"ok": true}             (Render health check)
+GET  /images/{matchId}/{creatureId}.{webp|png}  -> a drawing (in-memory store, see images.py)
 POST /dev/token   -> {token, user}            (only when ALLOW_DEV_LOGIN=1; stand-in for the REST
                                                 API's /api/auth/login until Role D ships it)
 
@@ -11,10 +12,14 @@ CORS is open (`*`), as in the spec: auth uses bearer tokens, not cookies, and Ca
 from __future__ import annotations
 
 import json
-from typing import Any, Awaitable, Callable
+import re
+from typing import Any, Awaitable, Callable, Optional
 
 from .auth import User, dev_user_id, mint_token, validate_username
 from .config import Config
+from .images import ImageStore
+
+_IMAGE_PATH = re.compile(r"^/images/([A-Za-z0-9_-]{1,64}/[A-Za-z0-9_-]{1,64}\.(?:webp|png))$")
 
 Scope = dict[str, Any]
 Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -62,7 +67,9 @@ async def _read_body(receive: Receive) -> bytes:
     return b"".join(chunks)
 
 
-def create_http_app(config: Config) -> Callable[[Scope, Receive, Send], Awaitable[None]]:
+def create_http_app(
+    config: Config, images: Optional[ImageStore] = None
+) -> Callable[[Scope, Receive, Send], Awaitable[None]]:
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
             while True:
@@ -84,6 +91,23 @@ def create_http_app(config: Config) -> Callable[[Scope, Receive, Send], Awaitabl
 
         if path == "/health" and method in ("GET", "HEAD"):
             await _send_json(send, 200, {"ok": True}, head_only=method == "HEAD")
+            return
+
+        image_match = _IMAGE_PATH.match(path)
+        if image_match and images is not None and method in ("GET", "HEAD"):
+            found = images.get(image_match.group(1))
+            if found is None:
+                await _send_json(send, 404, {"error": "No such drawing."})
+                return
+            data, content_type = found
+            headers = [
+                (b"content-type", content_type.encode()),
+                (b"content-length", str(len(data)).encode()),
+                (b"cache-control", b"private, max-age=3600"),
+                *CORS_HEADERS,
+            ]
+            await send({"type": "http.response.start", "status": 200, "headers": headers})
+            await send({"type": "http.response.body", "body": b"" if method == "HEAD" else data})
             return
 
         if path == "/dev/token" and config.allow_dev_login:

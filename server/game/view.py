@@ -10,9 +10,11 @@ The output must match `RoomState` in packages/shared/src/types.ts key for key:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable, Optional
 
 from .room import Creature, Player, Room
+
+AssignmentFn = Callable[[Room, str], Optional[dict[str, Any]]]
 
 
 def player_public(p: Player) -> dict[str, Any]:
@@ -53,9 +55,13 @@ def visible_creatures(room: Room, user_id: str) -> list[Creature]:
     return []
 
 
-def build_room_state(room: Room, user_id: str) -> dict[str, Any]:
+def build_room_state(
+    room: Room, user_id: str, assignment: Optional[AssignmentFn] = None
+) -> dict[str, Any]:
     me: dict[str, Any] = {"userId": user_id}
-    # me.assignment (draw rounds), battle and results are added by the issues that build them.
+    mine = assignment(room, user_id) if assignment is not None else None
+    if mine is not None:
+        me["assignment"] = mine
     return {
         "code": room.code,
         "phase": room.phase,

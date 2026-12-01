@@ -182,6 +182,17 @@ class RoomManager:
         self.flow.submit_prompt(room, user_id, text)
         return room
 
+    def roll(self, user_id: str, round_: int) -> tuple[Room, dict[str, int]]:
+        room = self.require_room(user_id)
+        return room, self.flow.roll(room, user_id, round_)
+
+    def submit_drawing(
+        self, user_id: str, round_: int, name: str, type_: str, image: str
+    ) -> Room:
+        room = self.require_room(user_id)
+        self.flow.submit_drawing(room, user_id, round_, name, type_, image)
+        return room
+
     # ---- internals -------------------------------------------------------------------------
 
     def _notify(self, room: Room) -> None:
@@ -241,6 +252,8 @@ class RoomManager:
 
     def _delete(self, room: Room) -> None:
         room.cancel_timers()
+        if room.match_id:
+            self.flow.images.drop_match(room.match_id)
         for player in room.seated():
             self._cancel_grace(player.user_id)
             if self._user_room.get(player.user_id) == room.code:

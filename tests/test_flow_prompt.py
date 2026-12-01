@@ -82,9 +82,10 @@ def test_all_submitted_ends_phase_early(mgr, t):
     assert room.phase == "draw"
     assert room.round == 1
     assert room.phase_ends_at == t.now + rules.TIMERS_MS["drawRound"]
-    # The old prompt timer is cancelled: letting it run does not skip a draw round.
-    t.advance(PROMPT_MS)
-    assert room.round == 1
+    # The old prompt timer is cancelled: only the draw timer moves the room on, one round.
+    assert len([h for h in t.handles if not h.cancelled]) == 1
+    t.advance(rules.TIMERS_MS["drawRound"])
+    assert room.round == 2
 
 
 def test_timeout_fills_fallback_prompts_and_notifies(mgr, t):

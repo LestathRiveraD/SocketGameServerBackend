@@ -50,6 +50,8 @@ class Room:
     players: dict[int, Player] = field(default_factory=dict)  # seat -> player
     creatures: list[Creature] = field(default_factory=list)
     prompts: dict[str, str] = field(default_factory=dict)  # author user_id -> prompt text
+    match_id: str = ""  # new for every match (Play again too); prefixes the drawing keys
+    rolled: dict[str, dict[str, int]] = field(default_factory=dict)  # this round, by drawer
     # Bumped on every phase change; a timer scheduled for an older phase does nothing.
     phase_seq: int = 0
     # Timer handles. Every one is cancelled on each phase change and when the room closes.
