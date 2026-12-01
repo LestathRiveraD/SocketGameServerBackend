@@ -5,10 +5,11 @@ state changed, so the socket layer (app.py) knows whom to send `room:state` to. 
 on a timer (a disconnected player dropped from the lobby) are reported through `on_change`.
 Everything runs on the single asyncio event loop, so no locks are needed.
 
-Disconnects:
-- In the lobby, a player who stays disconnected for `reconnectGrace` (15 s) is removed as if they
-  had sent `room:leave`, so a dropped host or ghost players can't block the room.
-- Mid-match the player keeps their seat (the grace/forfeit rules come with the forfeit issue).
+Disconnects: a player who stays disconnected for `reconnectGrace` (15 s) is treated as if they
+had sent `room:leave`:
+- in the lobby and on Results their seat is freed, so a dropped host or ghost players can't block
+  the room;
+- mid-match they forfeit (MatchFlow.forfeit): they stay listed, flagged eliminated, but are out.
 - A room in which nobody is connected any more is deleted after `emptyRoomCleanup` (5 min); a join
   or a reconnect cancels that.
 """
@@ -98,6 +99,8 @@ class RoomManager:
             raise GameError("ROOM_NOT_FOUND", f"No room with {where}.")
 
         current = room.player(user_id)
+        if current is not None and current.forfeited:
+            raise GameError("IN_PROGRESS", "You left this match; it continues without you.")
         if current is not None:
             self.reconnect(user_id)
             return room, []
@@ -124,7 +127,7 @@ class RoomManager:
         if room.phase in SEAT_FREE_PHASES:
             room.remove_player(user_id)
         else:
-            room.forfeit(user_id)
+            self.flow.forfeit(room, user_id)
         if self._is_abandoned(room):
             self._schedule_cleanup(room)
         return room
@@ -145,8 +148,8 @@ class RoomManager:
         room = self.set_connected(user_id, False)
         if room is None:
             return None
-        if room.phase in SEAT_FREE_PHASES:
-            self._schedule_grace(user_id)
+        # 15 s to come back: then the seat is freed (lobby, results) or the player forfeits.
+        self._schedule_grace(user_id)
         if self._is_abandoned(room):
             self._schedule_cleanup(room)
         return room
@@ -244,7 +247,7 @@ class RoomManager:
             self._grace.pop(user_id, None)
             room = self.room_of(user_id)
             player = room.player(user_id) if room else None
-            if room is None or player is None or player.connected or room.phase not in SEAT_FREE_PHASES:
+            if room is None or player is None or player.connected:
                 return
             self.leave(user_id)
             if self.on_change is not None and not room.is_empty():

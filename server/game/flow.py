@@ -366,6 +366,38 @@ class MatchFlow:
             return
         self.finish(room, timer_winners(self.snapshot(room)), "timer")
 
+    # ---- forfeits ---------------------------------------------------------------------------
+
+    def forfeit(self, room: Room, user_id: str) -> None:
+        """A player left mid-match (room:leave, or 15 s without reconnecting)."""
+        if room.phase not in ("prompt", "draw", "battle"):
+            return
+        player = room.forfeit(user_id)
+        if player is None:
+            return
+        if room.phase == "prompt" and user_id not in room.prompts:
+            # Their prompt is still drawn (spec), so give them one now.
+            room.prompts[user_id] = self.rng.choice(rules.FALLBACK_PROMPTS)
+        b = room.battle
+        if room.phase == "battle" and b is not None:
+            b.alive = [uid for uid in b.alive if uid != user_id]
+            b.actions.pop(user_id, None)
+
+        remaining = room.in_match()
+        if len(remaining) <= 1:
+            if room.phase == "battle" and b is not None and b.over:
+                return  # a knockout is already decided; let it finish
+            self.finish(room, [p.user_id for p in remaining], "forfeit")
+            return
+        # Whoever is left may now all be done: move on without waiting for the timer.
+        if room.phase == "prompt" and all(p.done for p in remaining):
+            self._end_prompt(room)
+        elif room.phase == "draw" and all(p.done for p in remaining):
+            self._end_draw_round(room)
+        elif room.phase == "battle" and b is not None and not b.over:
+            if b.alive and all(uid in b.actions for uid in b.alive):
+                self._resolve(room)
+
     # ---- results ---------------------------------------------------------------------------
 
     def finish(self, room: Room, winner_ids: list[str], ended_by: str) -> None:
@@ -384,6 +416,7 @@ class MatchFlow:
         player = self.require_player(room, user_id)
         if not player.is_host:
             raise GameError("NOT_HOST", "Only the host can start again.")
+        room.drop_forfeited()
         everyone_here = len(room.players) == rules.PLAYERS_PER_MATCH and all(
             p.connected for p in room.players.values()
         )

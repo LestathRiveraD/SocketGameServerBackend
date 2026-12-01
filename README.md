@@ -47,24 +47,38 @@ pytest
 
 `ALLOW_DEV_LOGIN` is off by default. With `ALLOW_DEV_LOGIN=1` the server also serves `POST /dev/token {"username": "test1"}`, which returns `{ token, user }` (the same shape as the REST API's login). The web app's login uses it until `/api/auth/*` exists. **Never enable it in production** (the server prints a warning if it is on while `PORT` is set). For curl/tests: `python scripts/mint_token.py test1`.
 
-## Socket events (so far)
+## Socket events
+
+Every C→S event acks `{ ok: true, ... }` or `{ ok: false, error: { code, message } }`; `room:state` goes to each player, personalised, after every change and **before** the ack.
 
 | Event | Payload | Ack / errors |
 | --- | --- | --- |
 | `room:create` | `{}` | `{ ok, code }`; creator is host in seat 0; leaves any current room |
-| `room:join` | `{ code }` | `ROOM_NOT_FOUND` (unknown or malformed code), `ROOM_FULL`, `IN_PROGRESS`; code is trimmed + uppercased; re-joining your own room just re-sends state |
-| `room:leave` | `{}` | always `ok`; host passes to the lowest occupied seat |
-| `game:start` | `{}` | `WRONG_PHASE`, `NOT_HOST`, `NOT_ENOUGH_PLAYERS` (needs exactly 4, all connected); moves to `prompt` (timers come later) |
-| `ping` | `{ n }` | dev only: `{ ok, pong }` |
-| `room:state` (S→C) | `RoomState` | sent to each player, personalised, after every change and **before** the ack |
+| `room:join` | `{ code }` | `ROOM_NOT_FOUND`, `ROOM_FULL`, `IN_PROGRESS`; re-joining your own room just re-sends state (reconnect path) |
+| `room:leave` | `{}` | always `ok`; lobby/results: frees the seat; mid-match: forfeit |
+| `game:start` | `{}` | `WRONG_PHASE`, `NOT_HOST`, `NOT_ENOUGH_PLAYERS` (4 seated and connected) → prompt (3:00) |
+| `prompt:submit` | `{ text }` | 1–80 chars; `ALREADY_SUBMITTED`; all in → draw round 1, timeout → fallback prompts |
+| `creature:roll` | `{ round }` | `{ ok, hp, str, spd }`; same stats if rolled again; wrong round → `WRONG_PHASE` |
+| `drawing:submit` | `{ round, name, type, image }` | `NOT_ROLLED`, `ALREADY_SUBMITTED`, `IMAGE_TOO_LARGE` (> 400 KB), `INVALID_PAYLOAD` |
+| `battle:action` | `{ turn, action }` | stale turn / spectator → `WRONG_PHASE`; `ALREADY_SUBMITTED`; bad target/switch → `INVALID_PAYLOAD` |
+| `game:playAgain` | `{}` | host, results only; 4 connected players → prompt, otherwise → lobby |
+| `room:state` (S→C) | `RoomState` | personalised (assignment, visibility) |
+| `battle:turn` (S→C) | `{ turn, events }` | sent to the room right before the `room:state` of that turn |
 
-A socket that connects with the same user replaces the old one. On reconnect the server puts the socket back in the user's room and re-sends `room:state` right away.
+Rules live in `server/game/flow.py` (state machine, timers) and `server/game/battle.py` (pure turn resolver, a port of `packages/shared/src/battle.ts`). The next battle turn's 30 s starts after the client's playback of the last turn (800 ms per event + 400 ms).
 
-A disconnected player is shown with `connected: false`:
+Disconnects: 15 s to reconnect. After that the player is treated as having left: their seat is freed in the lobby/results; mid-match they forfeit (listed as eliminated, prompt still drawn, unsubmitted drawings skipped, out of the battle; last player in wins).
 
-- **Lobby:** after 15 s (`reconnectGrace`) without reconnecting they are removed as if they had sent `room:leave`, and the host passes to the lowest occupied seat.
-- **Mid-match:** they keep their seat (the forfeit rules are a later issue).
-- A room where nobody is connected is deleted after 5 minutes (`emptyRoomCleanup`, or `ROOM_EMPTY_TTL_S`); a join or reconnect cancels that.
+Drawings are kept **in memory** and served at `GET /images/{matchId}/{creatureId}.{webp|png}` until the S3 issue lands. `imageUrl` is absolute: `PUBLIC_URL` if set, else the URL the drawer's socket connected to.
+
+## Dev test: a full 4-player match
+
+1. Server: `.env` with a `JWT_SECRET` and `ALLOW_DEV_LOGIN=1`, then `python -m server` (port 5000).
+2. Web (sketchmon repo): `apps/web/.env.local` with `VITE_USE_MOCK=false` and `VITE_SOCKET_URL=http://localhost:5000`, then `npm run dev:web`.
+3. Open 4 tabs (tokens are per tab), log in as `test1`–`test4`, create a room in one and join from the others, start.
+4. Testing from other devices on your network: use your machine's LAN IP in `VITE_SOCKET_URL` (and `PUBLIC_URL` if images don't load).
+
+Matches are not saved yet (no DynamoDB/S3); the gallery stays empty.
 
 ## Keeping rules in sync
 
