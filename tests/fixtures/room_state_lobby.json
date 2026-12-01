@@ -1,0 +1,13 @@
+{
+  "code": "KXRT",
+  "phase": "lobby",
+  "round": 0,
+  "phaseEndsAt": null,
+  "players": [
+    { "userId": "u_test1", "username": "test1", "seat": 0, "isHost": true, "connected": true, "eliminated": false, "done": false },
+    { "userId": "u_test2", "username": "test2", "seat": 1, "isHost": false, "connected": true, "eliminated": false, "done": false },
+    { "userId": "u_test3", "username": "test3", "seat": 2, "isHost": false, "connected": false, "eliminated": false, "done": false }
+  ],
+  "me": { "userId": "u_test2" },
+  "creatures": []
+}

@@ -1,0 +1,50 @@
+{
+  "$comment": "Generated from packages/shared/src/rules.ts by scripts/export-rules.mjs. Do not edit by hand.",
+  "PLAYERS_PER_MATCH": 4,
+  "ROOM_CODE_LENGTH": 4,
+  "ROOM_CODE_ALPHABET": "ABCDEFGHJKLMNPQRSTUVWXYZ",
+  "TIMERS_MS": {
+    "prompt": 180000,
+    "drawRound": 180000,
+    "battleTotal": 600000,
+    "battleTurn": 30000,
+    "reconnectGrace": 15000,
+    "emptyRoomCleanup": 300000
+  },
+  "LIMITS": {
+    "promptMin": 1,
+    "promptMax": 80,
+    "nameMin": 1,
+    "nameMax": 24,
+    "usernameMin": 3,
+    "usernameMax": 16,
+    "usernamePattern": "^[a-zA-Z0-9_]+$",
+    "passwordMin": 8,
+    "imageMaxBytes": 409600
+  },
+  "DRAW_ROUNDS": 3,
+  "STATS": {
+    "hpBase": 19,
+    "hpDie": 31,
+    "strDie": 20,
+    "spdDie": 20
+  },
+  "DAMAGE": {
+    "randomMin": 0.8,
+    "randomMax": 1.2,
+    "minimum": 1
+  },
+  "BEATS": {
+    "rock": "scissors",
+    "scissors": "paper",
+    "paper": "rock"
+  },
+  "FALLBACK_PROMPTS": [
+    "a toaster with wings",
+    "a very angry cactus",
+    "a cloud that lifts weights",
+    "a snail wearing armor",
+    "a shy volcano",
+    "a cat made of spaghetti"
+  ]
+}

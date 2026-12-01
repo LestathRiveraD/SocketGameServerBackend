@@ -1,0 +1,5 @@
+# Game server runtime. python-socketio 5.x speaks Socket.IO protocol v5 = socket.io-client 4.x.
+python-socketio>=5.11,<6
+uvicorn[standard]>=0.30
+PyJWT>=2.8,<3
+pydantic>=2.7,<3

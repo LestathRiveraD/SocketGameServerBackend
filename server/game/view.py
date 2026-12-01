@@ -1,0 +1,67 @@
+"""Builds each player's personalised RoomState (spec section 5).
+
+The output must match `RoomState` in packages/shared/src/types.ts key for key:
+- camelCase keys;
+- deadlines in epoch milliseconds;
+- `phaseEndsAt` always present (null when there is no countdown);
+- optional fields (`battle`, `results`, `me.assignment`) are OMITTED when absent, never null,
+  because the TypeScript types mark them with `?`.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .room import Creature, Player, Room
+
+
+def player_public(p: Player) -> dict[str, Any]:
+    return {
+        "userId": p.user_id,
+        "username": p.username,
+        "seat": p.seat,
+        "isHost": p.is_host,
+        "connected": p.connected,
+        "eliminated": p.eliminated,
+        "done": p.done,
+    }
+
+
+def creature_public(c: Creature) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "ownerId": c.owner_id,
+        "promptAuthorId": c.prompt_author_id,
+        "prompt": c.prompt,
+        "round": c.round,
+        "name": c.name,
+        "type": c.type,
+        "maxHp": c.max_hp,
+        "hp": c.hp,
+        "str": c.str,
+        "spd": c.spd,
+        "imageUrl": c.image_url,
+    }
+
+
+def visible_creatures(room: Room, user_id: str) -> list[Creature]:
+    """During draw a player only sees their own creatures; from battle on, everyone sees all."""
+    if room.phase in ("battle", "results"):
+        return list(room.creatures)
+    if room.phase == "draw":
+        return [c for c in room.creatures if c.owner_id == user_id]
+    return []
+
+
+def build_room_state(room: Room, user_id: str) -> dict[str, Any]:
+    me: dict[str, Any] = {"userId": user_id}
+    # me.assignment (draw rounds), battle and results are added by the issues that build them.
+    return {
+        "code": room.code,
+        "phase": room.phase,
+        "round": room.round,
+        "phaseEndsAt": room.phase_ends_at,
+        "players": [player_public(p) for p in room.seated()],
+        "me": me,
+        "creatures": [creature_public(c) for c in visible_creatures(room, user_id)],
+    }
