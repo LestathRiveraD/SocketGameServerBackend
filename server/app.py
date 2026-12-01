@@ -8,7 +8,9 @@ last state says.
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, Union
+
+from pydantic import Field
 
 import socketio
 
@@ -44,6 +46,21 @@ class DrawingPayload(Payload):
     name: str
     type: Literal["rock", "paper", "scissors"]
     image: str
+
+
+class AttackAction(Payload):
+    kind: Literal["attack"]
+    targetPlayerId: str
+
+
+class SwitchAction(Payload):
+    kind: Literal["switch"]
+    creatureId: str
+
+
+class BattleActionPayload(Payload):
+    turn: int
+    action: Annotated[Union[AttackAction, SwitchAction], Field(discriminator="kind")]
 
 
 class PingPayload(Payload):
@@ -84,6 +101,10 @@ class GameServer:
             if room is None or room.code in seen:
                 continue
             seen.add(room.code)
+            # Room-wide events first (battle:turn must arrive right before its room:state).
+            outbox, room.outbox = room.outbox, []
+            for event, data in outbox:
+                await self.sio.emit(event, data, to=room.code)
             for player in room.seated():
                 await self.send_state(room, player.user_id)
 
@@ -226,6 +247,14 @@ class GameServer:
                 user.user_id, payload.round, payload.name, payload.type, payload.image
             )
             await self.broadcast(room)
+            return ok()
+
+        @sio.on("battle:action")
+        @handler(BattleActionPayload)
+        async def battle_action(sid: str, payload: BattleActionPayload) -> Ack:
+            user = self._user(sid)
+            action = payload.action.model_dump()
+            await self.broadcast(self.rooms.act(user.user_id, payload.turn, action))
             return ok()
 
         if self.config.allow_dev_login:

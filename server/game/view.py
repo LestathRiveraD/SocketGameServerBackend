@@ -62,7 +62,7 @@ def build_room_state(
     mine = assignment(room, user_id) if assignment is not None else None
     if mine is not None:
         me["assignment"] = mine
-    return {
+    state: dict[str, Any] = {
         "code": room.code,
         "phase": room.phase,
         "round": room.round,
@@ -71,3 +71,14 @@ def build_room_state(
         "me": me,
         "creatures": [creature_public(c) for c in visible_creatures(room, user_id)],
     }
+    b = room.battle
+    if b is not None and room.phase in ("battle", "results"):
+        state["battle"] = {
+            "turn": b.turn,
+            "turnEndsAt": b.turn_ends_at,
+            "battleEndsAt": b.battle_ends_at,
+            "active": dict(b.active),
+            "waitingOn": [] if b.over else [uid for uid in b.alive if uid not in b.actions],
+            "lastTurnEvents": list(b.last_events),
+        }
+    return state

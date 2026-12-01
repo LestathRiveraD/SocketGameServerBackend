@@ -19,9 +19,19 @@ from typing import Any, Callable, Optional
 from ..acks import GameError
 from . import rules
 from ..images import BLANK_PNG, ImageStore, decode_drawing
-from .room import Creature, Room
+from .battle import BattleSnapshot, resolve_turn, timer_winners
+from .room import BattleRuntime, Creature, Room
 
 TYPES: tuple[str, ...] = ("rock", "paper", "scissors")
+
+# How long clients spend animating a resolved turn (apps/web/src/store/useStore.ts: PLAYBACK_MS,
+# PLAYBACK_TAIL_MS). The next turn's 30 s only starts after it, so nobody times out mid-animation.
+PLAYBACK_MS_PER_EVENT = 800
+PLAYBACK_TAIL_MS = 400
+
+
+def playback_ms(event_count: int) -> int:
+    return event_count * PLAYBACK_MS_PER_EVENT + PLAYBACK_TAIL_MS
 
 Scheduler = Callable[[float, Callable[[], None]], object]
 Clock = Callable[[], int]
@@ -92,6 +102,8 @@ class MatchFlow:
         room.prompts = {}
         room.rolled = {}
         room.creatures = []
+        room.battle = None
+        room.results = None
         for p in room.players.values():
             p.eliminated = False
         self._enter_phase(room, "prompt", 0, rules.TIMERS_MS["prompt"])
@@ -234,7 +246,124 @@ class MatchFlow:
         else:
             self.start_battle(room)
 
-    # ---- battle (issue 04) -----------------------------------------------------------------
+    # ---- battle ----------------------------------------------------------------------------
+
+    def roster(self, room: Room, user_id: str) -> list[Creature]:
+        return sorted((c for c in room.creatures if c.owner_id == user_id), key=lambda c: c.round)
+
+    def snapshot(self, room: Room) -> BattleSnapshot:
+        b = room.battle
+        assert b is not None
+        return BattleSnapshot(
+            rosters={p.user_id: self.roster(room, p.user_id) for p in room.seated()},
+            active=dict(b.active),
+            alive_players=list(b.alive),
+        )
 
     def start_battle(self, room: Room) -> None:
         self._enter_phase(room, "battle", room.round, None)
+        now = self.now_ms()
+        alive = [p.user_id for p in room.in_match() if self.roster(room, p.user_id)]
+        room.battle = BattleRuntime(
+            turn=0,
+            turn_ends_at=now,
+            battle_ends_at=now + rules.TIMERS_MS["battleTotal"],
+            active={uid: self.roster(room, uid)[0].id for uid in alive},
+            alive=alive,
+        )
+        for p in room.seated():
+            p.eliminated = p.user_id not in alive
+        if len(alive) <= 1:
+            self.finish(room, alive, "forfeit")
+            return
+        room.battle_timer = self._after(room, rules.TIMERS_MS["battleTotal"], self._battle_timeout)
+        self._next_turn(room, 0)
+
+    def _next_turn(self, room: Room, playback: int) -> None:
+        b = room.battle
+        assert b is not None
+        b.turn += 1
+        b.actions = {}
+        delay = playback + rules.TIMERS_MS["battleTurn"]
+        b.turn_ends_at = self.now_ms() + delay
+        for p in room.players.values():
+            p.done = False
+        turn = b.turn
+
+        def timeout(r: Room) -> None:
+            if r.battle is not None and r.battle.turn == turn and not r.battle.over:
+                self._resolve(r)  # players who didn't act auto-attack a random opponent
+
+        if room.turn_timer is not None:
+            room.turn_timer.cancel()  # type: ignore[union-attr]
+        room.turn_timer = self._after(room, delay, timeout)
+
+    def act(self, room: Room, user_id: str, turn: int, action: dict[str, Any]) -> None:
+        self.require_phase(room, "battle")
+        b = room.battle
+        assert b is not None
+        player = self.require_player(room, user_id)
+        if turn != b.turn or b.over:
+            raise GameError("WRONG_PHASE", "That turn is over.")
+        if user_id not in b.alive:
+            raise GameError("WRONG_PHASE", "You are spectating.")
+        if user_id in b.actions:
+            raise GameError("ALREADY_SUBMITTED", "You already acted this turn.")
+        if action["kind"] == "attack":
+            target = action.get("targetPlayerId")
+            if target == user_id or target not in b.alive:
+                raise GameError("INVALID_PAYLOAD", "Pick an opponent who is still in.")
+        else:
+            to = next((c for c in self.roster(room, user_id) if c.id == action.get("creatureId")), None)
+            if to is None or to.hp <= 0 or to.id == b.active.get(user_id):
+                raise GameError("INVALID_PAYLOAD", "You can only switch to an alive bench creature.")
+        b.actions[user_id] = dict(action)
+        player.done = True
+        if all(uid in b.actions for uid in b.alive):
+            self._resolve(room)
+
+    def _resolve(self, room: Room) -> None:
+        b = room.battle
+        if b is None or b.over or room.phase != "battle":
+            return
+        result = resolve_turn(self.snapshot(room), b.actions, self.rng.random)
+        hp = {c.id: c.hp for cs in result.snapshot.rosters.values() for c in cs}
+        for c in room.creatures:
+            c.hp = hp.get(c.id, c.hp)
+        b.active = dict(result.snapshot.active)
+        b.alive = list(result.snapshot.alive_players)
+        b.last_events = result.events
+        for p in room.seated():
+            p.eliminated = p.user_id not in b.alive
+        # battle:turn goes out right before room:state; it drives the client's animations.
+        room.outbox.append(("battle:turn", {"turn": b.turn, "events": result.events}))
+        playback = playback_ms(len(result.events))
+        if result.winner_ids is not None:
+            self._end_by_knockout(room, result.winner_ids, playback)
+        else:
+            self._next_turn(room, playback)
+
+    def _end_by_knockout(self, room: Room, winner_ids: list[str], playback: int) -> None:
+        b = room.battle
+        assert b is not None
+        b.over = True
+        if room.turn_timer is not None:
+            room.turn_timer.cancel()  # type: ignore[union-attr]
+            room.turn_timer = None
+        for p in room.players.values():
+            p.done = False
+        # Let the final KO play out before Results replaces the battle screen.
+        room.phase_timer = self._after(room, playback, lambda r: self.finish(r, winner_ids, "knockout"))
+
+    def _battle_timeout(self, room: Room) -> None:
+        if room.battle is None or room.battle.over:
+            return
+        self.finish(room, timer_winners(self.snapshot(room)), "timer")
+
+    # ---- results (issue 05) ----------------------------------------------------------------
+
+    def finish(self, room: Room, winner_ids: list[str], ended_by: str) -> None:
+        if room.phase not in ("battle", "draw", "prompt"):
+            return
+        self._enter_phase(room, "results", room.round, None)
+        room.results = {"winnerIds": list(winner_ids), "endedBy": ended_by}

@@ -186,6 +186,11 @@ class RoomManager:
         room = self.require_room(user_id)
         return room, self.flow.roll(room, user_id, round_)
 
+    def act(self, user_id: str, turn: int, action: dict) -> Room:
+        room = self.require_room(user_id)
+        self.flow.act(room, user_id, turn, action)
+        return room
+
     def submit_drawing(
         self, user_id: str, round_: int, name: str, type_: str, image: str
     ) -> Room:
