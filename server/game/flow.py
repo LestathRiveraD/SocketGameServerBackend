@@ -11,6 +11,7 @@ The clock, RNG and scheduler are injected so tests can play a whole match instan
 
 from __future__ import annotations
 
+import logging
 import random
 import time
 import uuid
@@ -32,6 +33,8 @@ PLAYBACK_TAIL_MS = 400
 
 def playback_ms(event_count: int) -> int:
     return event_count * PLAYBACK_MS_PER_EVENT + PLAYBACK_TAIL_MS
+
+log = logging.getLogger("sketchmon")
 
 Scheduler = Callable[[float, Callable[[], None]], object]
 Clock = Callable[[], int]
@@ -57,6 +60,9 @@ class MatchFlow:
         self.images = images or ImageStore()
         # Absolute base URL for a user's drawings (set by the socket layer); "" = relative URLs.
         self.base_url_for: Callable[[str], str] = lambda _user_id: ""
+        # Called once when a match reaches results (the AWS save hooks in here). It must not
+        # block: errors are logged and the results still show.
+        self.on_match_end: Callable[[Room], None] = lambda _room: None
 
     # ---- helpers ---------------------------------------------------------------------------
 
@@ -360,10 +366,38 @@ class MatchFlow:
             return
         self.finish(room, timer_winners(self.snapshot(room)), "timer")
 
-    # ---- results (issue 05) ----------------------------------------------------------------
+    # ---- results ---------------------------------------------------------------------------
 
     def finish(self, room: Room, winner_ids: list[str], ended_by: str) -> None:
         if room.phase not in ("battle", "draw", "prompt"):
             return
         self._enter_phase(room, "results", room.round, None)
         room.results = {"winnerIds": list(winner_ids), "endedBy": ended_by}
+        try:
+            self.on_match_end(room)
+        except Exception:  # noqa: BLE001 - a failed save must never break the results screen
+            log.exception("saving match %s failed", room.match_id)
+
+    def play_again(self, room: Room, user_id: str) -> None:
+        """Host only, from results: same 4 players -> prompt; fewer than 4 -> lobby (spec 2.6)."""
+        self.require_phase(room, "results")
+        player = self.require_player(room, user_id)
+        if not player.is_host:
+            raise GameError("NOT_HOST", "Only the host can start again.")
+        everyone_here = len(room.players) == rules.PLAYERS_PER_MATCH and all(
+            p.connected for p in room.players.values()
+        )
+        if everyone_here:
+            self.start_prompt(room)
+        else:
+            self.back_to_lobby(room)
+
+    def back_to_lobby(self, room: Room) -> None:
+        if room.match_id:
+            self.images.drop_match(room.match_id)
+        room.match_id = ""
+        room.prompts, room.rolled, room.creatures = {}, {}, []
+        room.battle, room.results = None, None
+        for p in room.players.values():
+            p.eliminated = False
+        self._enter_phase(room, "lobby", 0, None)

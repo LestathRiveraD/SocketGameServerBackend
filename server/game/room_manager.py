@@ -25,6 +25,9 @@ from . import rules
 from .flow import Clock, MatchFlow, wall_clock_ms
 from .room import Room
 
+# Outside a match (lobby, results) leaving just frees the seat; mid-match it is a forfeit.
+SEAT_FREE_PHASES = ("lobby", "results")
+
 Scheduler = Callable[[float, Callable[[], None]], asyncio.TimerHandle]
 
 
@@ -118,7 +121,7 @@ class RoomManager:
         room = self.rooms.get(code) if code else None
         if room is None:
             return None
-        if room.phase == "lobby":
+        if room.phase in SEAT_FREE_PHASES:
             room.remove_player(user_id)
         else:
             room.forfeit(user_id)
@@ -142,7 +145,7 @@ class RoomManager:
         room = self.set_connected(user_id, False)
         if room is None:
             return None
-        if room.phase == "lobby":
+        if room.phase in SEAT_FREE_PHASES:
             self._schedule_grace(user_id)
         if self._is_abandoned(room):
             self._schedule_cleanup(room)
@@ -185,6 +188,16 @@ class RoomManager:
     def roll(self, user_id: str, round_: int) -> tuple[Room, dict[str, int]]:
         room = self.require_room(user_id)
         return room, self.flow.roll(room, user_id, round_)
+
+    def play_again(self, user_id: str) -> Room:
+        room = self.require_room(user_id)
+        self.flow.play_again(room, user_id)
+        if room.phase == "lobby":
+            # Anyone still disconnected gets the usual lobby grace before their seat is freed.
+            for p in room.seated():
+                if not p.connected and p.user_id not in self._grace:
+                    self._schedule_grace(p.user_id)
+        return room
 
     def act(self, user_id: str, turn: int, action: dict) -> Room:
         room = self.require_room(user_id)
@@ -231,7 +244,7 @@ class RoomManager:
             self._grace.pop(user_id, None)
             room = self.room_of(user_id)
             player = room.player(user_id) if room else None
-            if room is None or player is None or player.connected or room.phase != "lobby":
+            if room is None or player is None or player.connected or room.phase not in SEAT_FREE_PHASES:
                 return
             self.leave(user_id)
             if self.on_change is not None and not room.is_empty():

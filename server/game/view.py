@@ -81,4 +81,9 @@ def build_room_state(
             "waitingOn": [] if b.over else [uid for uid in b.alive if uid not in b.actions],
             "lastTurnEvents": list(b.last_events),
         }
+    if room.results is not None and room.phase == "results":
+        state["results"] = {
+            "winnerIds": list(room.results["winnerIds"]),
+            "endedBy": room.results["endedBy"],
+        }
     return state
