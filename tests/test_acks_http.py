@@ -106,6 +106,18 @@ def test_health(config):
     assert headers[b"access-control-allow-origin"] == b"*"
 
 
+def test_health_head_has_no_body(config):
+    status, body, headers = run(call(create_http_app(config), "HEAD", "/health"))
+    assert (status, body) == (200, None)
+    assert headers[b"content-length"] == b"12"  # same headers as GET: {"ok": true}
+
+
+def test_dev_token_body_too_large_is_413(config):
+    big = b'{"username": "' + b"a" * 5000 + b'"}'
+    status, body, _ = run(call(create_http_app(config), "POST", "/dev/token", big))
+    assert status == 413 and "error" in body
+
+
 def test_cors_preflight(config):
     status, _, headers = run(call(create_http_app(config), "OPTIONS", "/dev/token"))
     assert status == 204

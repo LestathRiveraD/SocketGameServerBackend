@@ -39,6 +39,19 @@ def test_flags_and_ttl():
     assert load_config(env={"JWT_SECRET": SECRET}).room_empty_ttl_s == 300
 
 
+def test_dev_login_on_a_deployed_server_warns(capsys):
+    load_config(env={"JWT_SECRET": SECRET, "ALLOW_DEV_LOGIN": "1", "PORT": "8080"})
+    assert "ALLOW_DEV_LOGIN" in capsys.readouterr().err
+    load_config(env={"JWT_SECRET": SECRET, "ALLOW_DEV_LOGIN": "1"})  # local: no warning
+    assert "ALLOW_DEV_LOGIN" not in capsys.readouterr().err
+
+
+def test_env_example_keeps_dev_login_off():
+    from server.config import ROOT
+
+    assert read_dotenv(ROOT / ".env.example").get("ALLOW_DEV_LOGIN") == "0"
+
+
 def test_bad_port_is_an_error():
     with pytest.raises(ConfigError):
         load_config(env={"JWT_SECRET": SECRET, "PORT": "abc"})

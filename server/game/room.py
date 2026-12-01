@@ -1,13 +1,15 @@
-"""The Room model. Phases and timers arrive in later issues; #8 covers the lobby."""
+"""The Room model: seats, phase data and timer handles. Phase logic lives in game/flow.py."""
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from . import rules
 from .rules import Phase
+
+PHASE_TIMERS: tuple[str, ...] = ("phase_timer", "turn_timer", "battle_timer")
 
 
 @dataclass
@@ -40,6 +42,21 @@ class Creature:
 
 
 @dataclass
+class BattleRuntime:
+    """Live battle bookkeeping. Creature HP lives on Room.creatures (the resolver works on copies
+    and the flow writes the HP back after each turn)."""
+
+    turn: int
+    turn_ends_at: int  # epoch ms
+    battle_ends_at: int  # epoch ms
+    active: dict[str, str]  # player_id -> creature id
+    alive: list[str]  # player ids still in the battle
+    actions: dict[str, dict[str, Any]] = field(default_factory=dict)  # this turn
+    last_events: list[dict[str, Any]] = field(default_factory=list)
+    over: bool = False  # knockout decided; results show after the last playback
+
+
+@dataclass
 class Room:
     code: str
     phase: Phase = "lobby"
@@ -47,8 +64,19 @@ class Room:
     phase_ends_at: Optional[int] = None  # epoch ms
     players: dict[int, Player] = field(default_factory=dict)  # seat -> player
     creatures: list[Creature] = field(default_factory=list)
+    prompts: dict[str, str] = field(default_factory=dict)  # author user_id -> prompt text
+    match_id: str = ""  # new for every match (Play again too); prefixes the drawing keys
+    rolled: dict[str, dict[str, int]] = field(default_factory=dict)  # this round, by drawer
+    battle: Optional[BattleRuntime] = None
+    results: Optional[dict[str, Any]] = None  # {"winnerIds": [...], "endedBy": ...}
+    # Room-wide events (e.g. battle:turn) to emit before the next room:state broadcast.
+    outbox: list[tuple[str, Any]] = field(default_factory=list)
+    # Bumped on every phase change; a timer scheduled for an older phase does nothing.
+    phase_seq: int = 0
     # Timer handles. Every one is cancelled on each phase change and when the room closes.
     phase_timer: Optional[asyncio.TimerHandle] = None
+    turn_timer: Optional[asyncio.TimerHandle] = None
+    battle_timer: Optional[asyncio.TimerHandle] = None
     cleanup_timer: Optional[asyncio.TimerHandle] = None
 
     # ---- seats -----------------------------------------------------------------------------
@@ -58,6 +86,10 @@ class Room:
 
     def seated(self) -> list[Player]:
         return [self.players[s] for s in sorted(self.players)]
+
+    def in_match(self) -> list[Player]:
+        """Seated players still playing this match (forfeits are handled by a later issue)."""
+        return self.seated()
 
     def is_full(self) -> bool:
         return len(self.players) >= rules.PLAYERS_PER_MATCH
@@ -98,8 +130,17 @@ class Room:
 
     # ---- timers ----------------------------------------------------------------------------
 
+    def cancel_phase_timers(self) -> None:
+        """Clears the timers that belong to the current phase (not the empty-room cleanup)."""
+        for name in PHASE_TIMERS:
+            handle = getattr(self, name)
+            if handle is not None:
+                handle.cancel()
+                setattr(self, name, None)
+
     def cancel_timers(self) -> None:
-        for name in ("phase_timer", "cleanup_timer"):
+        self.cancel_phase_timers()
+        for name in ("cleanup_timer",):
             handle = getattr(self, name)
             if handle is not None:
                 handle.cancel()

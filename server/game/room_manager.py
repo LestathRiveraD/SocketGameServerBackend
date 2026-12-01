@@ -1,18 +1,28 @@
 """All rooms, in memory (spec section 6: rooms don't need to survive a restart).
 
 Pure game logic: no sockets here. Methods raise GameError for refusals and return the rooms whose
-state changed, so the socket layer (handlers.py) knows whom to send `room:state` to.
+state changed, so the socket layer (app.py) knows whom to send `room:state` to. Changes that happen
+on a timer (a disconnected player dropped from the lobby) are reported through `on_change`.
 Everything runs on the single asyncio event loop, so no locks are needed.
+
+Disconnects:
+- In the lobby, a player who stays disconnected for `reconnectGrace` (15 s) is removed as if they
+  had sent `room:leave`, so a dropped host or ghost players can't block the room.
+- Mid-match the player keeps their seat (the grace/forfeit rules come with the forfeit issue).
+- A room in which nobody is connected any more is deleted after `emptyRoomCleanup` (5 min); a join
+  or a reconnect cancels that.
 """
 
 from __future__ import annotations
 
 import asyncio
+import random
 import secrets
 from typing import Callable, Optional
 
 from ..acks import GameError
 from . import rules
+from .flow import Clock, MatchFlow, wall_clock_ms
 from .room import Room
 
 Scheduler = Callable[[float, Callable[[], None]], asyncio.TimerHandle]
@@ -36,12 +46,20 @@ class RoomManager:
         empty_room_ttl_s: float = rules.TIMERS_MS["emptyRoomCleanup"] / 1000,
         scheduler: Scheduler = _default_scheduler,
         code_factory: Optional[Callable[[], str]] = None,
+        reconnect_grace_s: float = rules.TIMERS_MS["reconnectGrace"] / 1000,
+        clock: Clock = wall_clock_ms,
+        rng: Optional[random.Random] = None,
     ) -> None:
         self.rooms: dict[str, Room] = {}
         self._user_room: dict[str, str] = {}  # user_id -> room code
+        self._grace: dict[str, asyncio.TimerHandle] = {}  # user_id -> lobby drop timer
         self._ttl = empty_room_ttl_s
+        self._grace_s = reconnect_grace_s
         self._schedule = scheduler
         self._new_code = code_factory or self._random_code
+        # Called with a room whose state changed on a timer, so its players can be re-sent state.
+        self.on_change: Optional[Callable[[Room], None]] = None
+        self.flow = MatchFlow(scheduler, clock=clock, rng=rng, notify=self._notify)
 
     # ---- lookups ---------------------------------------------------------------------------
 
@@ -72,11 +90,13 @@ class RoomManager:
         code = normalize_code(raw_code)
         room = self.rooms.get(code) if is_valid_code(code) else None
         if room is None:
-            raise GameError("ROOM_NOT_FOUND", f"No room with code {code or '(empty)'}.")
+            # Only echo the code back when it is well-formed (the payload can be any string).
+            where = f"code {code}" if is_valid_code(code) else "that code"
+            raise GameError("ROOM_NOT_FOUND", f"No room with {where}.")
 
         current = room.player(user_id)
         if current is not None:
-            current.connected = True
+            self.reconnect(user_id)
             return room, []
 
         if room.phase != "lobby":
@@ -93,6 +113,7 @@ class RoomManager:
 
     def leave(self, user_id: str) -> Optional[Room]:
         """Frees the user's seat. Returns the room they left (if any) so it can be re-broadcast."""
+        self._cancel_grace(user_id)
         code = self._user_room.pop(user_id, None)
         room = self.rooms.get(code) if code else None
         if room is None:
@@ -101,17 +122,40 @@ class RoomManager:
             room.remove_player(user_id)
         else:
             room.forfeit(user_id)
-        if room.is_empty():
+        if self._is_abandoned(room):
             self._schedule_cleanup(room)
         return room
 
+    # ---- connection ------------------------------------------------------------------------
+
     def set_connected(self, user_id: str, connected: bool) -> Optional[Room]:
+        """Flips the player's `connected` flag. Returns the room only if the flag changed."""
         room = self.room_of(user_id)
         player = room.player(user_id) if room else None
         if player is None or player.connected == connected:
             return None
         player.connected = connected
         return room
+
+    def disconnect(self, user_id: str) -> Optional[Room]:
+        """The user's live socket went away. Returns the room if its state changed."""
+        room = self.set_connected(user_id, False)
+        if room is None:
+            return None
+        if room.phase == "lobby":
+            self._schedule_grace(user_id)
+        if self._is_abandoned(room):
+            self._schedule_cleanup(room)
+        return room
+
+    def reconnect(self, user_id: str) -> Optional[Room]:
+        """The user is back. Cancels their lobby drop and the room's cleanup. Returns the room if
+        its state changed (they were flagged as disconnected)."""
+        self._cancel_grace(user_id)
+        room = self.room_of(user_id)
+        if room is not None:
+            self._cancel_cleanup(room)
+        return self.set_connected(user_id, True)
 
     # ---- start -----------------------------------------------------------------------------
 
@@ -126,16 +170,39 @@ class RoomManager:
             raise GameError(
                 "NOT_ENOUGH_PLAYERS", f"Waiting for {rules.PLAYERS_PER_MATCH} players."
             )
-        # Timers and the prompt phase itself arrive in the next issue.
-        room.cancel_timers()
-        room.phase = "prompt"
-        room.round = 0
-        room.phase_ends_at = None
-        for p in room.players.values():
-            p.done = False
+        if not all(p.connected for p in room.players.values()):
+            raise GameError("NOT_ENOUGH_PLAYERS", "Waiting for every player to reconnect.")
+        self.flow.start_prompt(room)
+        return room
+
+    # ---- match actions (rules in game/flow.py) ---------------------------------------------
+
+    def submit_prompt(self, user_id: str, text: str) -> Room:
+        room = self.require_room(user_id)
+        self.flow.submit_prompt(room, user_id, text)
+        return room
+
+    def roll(self, user_id: str, round_: int) -> tuple[Room, dict[str, int]]:
+        room = self.require_room(user_id)
+        return room, self.flow.roll(room, user_id, round_)
+
+    def act(self, user_id: str, turn: int, action: dict) -> Room:
+        room = self.require_room(user_id)
+        self.flow.act(room, user_id, turn, action)
+        return room
+
+    def submit_drawing(
+        self, user_id: str, round_: int, name: str, type_: str, image: str
+    ) -> Room:
+        room = self.require_room(user_id)
+        self.flow.submit_drawing(room, user_id, round_, name, type_, image)
         return room
 
     # ---- internals -------------------------------------------------------------------------
+
+    def _notify(self, room: Room) -> None:
+        if self.on_change is not None and self.rooms.get(room.code) is room:
+            self.on_change(room)
 
     def _leave_current(self, user_id: str) -> list[Room]:
         left = self.leave(user_id)
@@ -152,17 +219,51 @@ class RoomManager:
                 return code
         raise RuntimeError("Could not find a free room code")
 
+    @staticmethod
+    def _is_abandoned(room: Room) -> bool:
+        """True when nobody in the room is connected (an empty room counts too)."""
+        return not any(p.connected for p in room.players.values())
+
+    def _schedule_grace(self, user_id: str) -> None:
+        self._cancel_grace(user_id)
+
+        def drop_if_still_gone() -> None:
+            self._grace.pop(user_id, None)
+            room = self.room_of(user_id)
+            player = room.player(user_id) if room else None
+            if room is None or player is None or player.connected or room.phase != "lobby":
+                return
+            self.leave(user_id)
+            if self.on_change is not None and not room.is_empty():
+                self.on_change(room)
+
+        self._grace[user_id] = self._schedule(self._grace_s, drop_if_still_gone)
+
+    def _cancel_grace(self, user_id: str) -> None:
+        handle = self._grace.pop(user_id, None)
+        if handle is not None:
+            handle.cancel()
+
     def _schedule_cleanup(self, room: Room) -> None:
         self._cancel_cleanup(room)
         code = room.code
 
-        def delete_if_still_empty() -> None:
+        def delete_if_still_abandoned() -> None:
             current = self.rooms.get(code)
-            if current is room and room.is_empty():
-                room.cancel_timers()
-                del self.rooms[code]
+            if current is room and self._is_abandoned(room):
+                self._delete(room)
 
-        room.cleanup_timer = self._schedule(self._ttl, delete_if_still_empty)
+        room.cleanup_timer = self._schedule(self._ttl, delete_if_still_abandoned)
+
+    def _delete(self, room: Room) -> None:
+        room.cancel_timers()
+        if room.match_id:
+            self.flow.images.drop_match(room.match_id)
+        for player in room.seated():
+            self._cancel_grace(player.user_id)
+            if self._user_room.get(player.user_id) == room.code:
+                del self._user_room[player.user_id]
+        del self.rooms[room.code]
 
     @staticmethod
     def _cancel_cleanup(room: Room) -> None:

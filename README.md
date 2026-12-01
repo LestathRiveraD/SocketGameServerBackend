@@ -26,6 +26,7 @@ server/
 contract/rules.json  generated, do not edit (see below)
 scripts/mint_token.py
 tests/
+legacy/              the old TCP chat server, kept for reference only (not run, not tested)
 db/                  Node DynamoDB connection check (Role D)
 ```
 
@@ -39,24 +40,31 @@ python -m venv .venv
 pip install -r requirements-dev.txt
 copy .env.example .env            # macOS/Linux: cp .env.example .env
 # put a JWT_SECRET in .env:  python -c "import secrets; print(secrets.token_urlsafe(48))"
+# and ALLOW_DEV_LOGIN=1 if the web app should log in through /dev/token
 python -m server                  # http://127.0.0.1:5000/health
 pytest
 ```
 
-With `ALLOW_DEV_LOGIN=1` the server also serves `POST /dev/token {"username": "test1"}`, which returns `{ token, user }` (the same shape as the REST API's login). The web app's login uses it until `/api/auth/*` exists. **Never enable it in production.** For curl/tests: `python scripts/mint_token.py test1`.
+`ALLOW_DEV_LOGIN` is off by default. With `ALLOW_DEV_LOGIN=1` the server also serves `POST /dev/token {"username": "test1"}`, which returns `{ token, user }` (the same shape as the REST API's login). The web app's login uses it until `/api/auth/*` exists. **Never enable it in production** (the server prints a warning if it is on while `PORT` is set). For curl/tests: `python scripts/mint_token.py test1`.
 
 ## Socket events (so far)
 
 | Event | Payload | Ack / errors |
 | --- | --- | --- |
 | `room:create` | `{}` | `{ ok, code }`; creator is host in seat 0; leaves any current room |
-| `room:join` | `{ code }` | `ROOM_NOT_FOUND`, `ROOM_FULL`, `IN_PROGRESS`; code is trimmed + uppercased; re-joining your own room just re-sends state (reconnect path) |
+| `room:join` | `{ code }` | `ROOM_NOT_FOUND` (unknown or malformed code), `ROOM_FULL`, `IN_PROGRESS`; code is trimmed + uppercased; re-joining your own room just re-sends state |
 | `room:leave` | `{}` | always `ok`; host passes to the lowest occupied seat |
-| `game:start` | `{}` | `WRONG_PHASE`, `NOT_HOST`, `NOT_ENOUGH_PLAYERS` (needs exactly 4); moves to `prompt` (timers come later) |
+| `game:start` | `{}` | `WRONG_PHASE`, `NOT_HOST`, `NOT_ENOUGH_PLAYERS` (needs exactly 4, all connected); moves to `prompt` (timers come later) |
 | `ping` | `{ n }` | dev only: `{ ok, pong }` |
 | `room:state` (S→C) | `RoomState` | sent to each player, personalised, after every change and **before** the ack |
 
-A socket that reconnects with the same user replaces the old one. A disconnected player stays seated with `connected: false` (the 15 s grace / forfeit rule is a later issue).
+A socket that connects with the same user replaces the old one. On reconnect the server puts the socket back in the user's room and re-sends `room:state` right away.
+
+A disconnected player is shown with `connected: false`:
+
+- **Lobby:** after 15 s (`reconnectGrace`) without reconnecting they are removed as if they had sent `room:leave`, and the host passes to the lowest occupied seat.
+- **Mid-match:** they keep their seat (the forfeit rules are a later issue).
+- A room where nobody is connected is deleted after 5 minutes (`emptyRoomCleanup`, or `ROOM_EMPTY_TTL_S`); a join or reconnect cancels that.
 
 ## Keeping rules in sync
 
@@ -67,6 +75,10 @@ npm run export:rules -w @sketchmon/shared      # writes packages/shared/contract
 ```
 
 Copy that file here whenever `rules.ts` changes. `tests/test_rooms.py` checks the constants the server relies on.
+
+## CI
+
+`.github/workflows/tests.yml` runs `pytest` on Python 3.12 for every PR and push to `master`.
 
 ## Deploy (Render)
 
