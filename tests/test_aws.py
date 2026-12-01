@@ -21,7 +21,7 @@ from tests.conftest import FakeTime  # noqa: E402
 from tests.helpers import PNG_URL, USERS, finish_prompts, start_match, to_battle  # noqa: E402
 
 BUCKET = "sketchmon-drawings-heterogeneas"
-CREDS = {"aws_access_key_id": "AKIATEST", "aws_secret_access_key": "secret", "region_name": "us-west-1"}
+CREDS = {"aws_access_key_id": "AKIATEST", "aws_secret_access_key": "secret", "region_name": "us-west-2"}
 
 
 def s3_client():
@@ -47,7 +47,7 @@ def test_config_reads_the_shared_aws_names():
         }
     )
     assert (c.aws_region, c.s3_bucket, c.creatures_table, c.matches_table) == (
-        "us-west-1", BUCKET, "sketchmon-creatures", "sketchmon-matches",
+        "us-west-2", BUCKET, "sketchmon-creatures", "sketchmon-matches",
     )
     assert c.aws_enabled and c.image_url_ttl_s == 3600
     assert "shh" not in repr(c)
@@ -82,7 +82,7 @@ def test_upload_failure_raises_upload_error():
 def test_presigned_url_is_regional_sigv4_for_one_hour():
     store = S3ImageStore(s3_client(), BUCKET, url_ttl_s=3600)
     url = store.url("drawings/m1/c1.webp", "http://ignored")
-    assert url.startswith(f"https://{BUCKET}.s3.us-west-1.amazonaws.com/drawings/m1/c1.webp?")
+    assert url.startswith(f"https://{BUCKET}.s3.us-west-2.amazonaws.com/drawings/m1/c1.webp?")
     assert "X-Amz-Algorithm=AWS4-HMAC-SHA256" in url and "X-Amz-Expires=3600" in url
     assert store.get("drawings/m1/c1.webp") is None  # not served by the game server
 
@@ -115,7 +115,7 @@ def test_drawing_submit_with_s3_upload(t):
     mgr.commit_drawing("u_test1", prepared)
     c = room.creatures[0]
     assert c.image_key == f"drawings/{room.match_id}/{c.id}.png"
-    assert c.image_url.startswith(f"https://{BUCKET}.s3.us-west-1.amazonaws.com/{c.image_key}?")
+    assert c.image_url.startswith(f"https://{BUCKET}.s3.us-west-2.amazonaws.com/{c.image_key}?")
     assert c.created_at == t.now
 
 
@@ -289,9 +289,9 @@ def test_session_token_is_passed_to_boto3(monkeypatch):
          "AWS_SESSION_TOKEN": "tok", "S3_BUCKET": BUCKET}
     )
     aws._session(config)
-    assert seen == {"region_name": "us-west-1", "aws_access_key_id": "ASIAABCDEFGHIJKLMNOP",
+    assert seen == {"region_name": "us-west-2", "aws_access_key_id": "ASIAABCDEFGHIJKLMNOP",
                     "aws_secret_access_key": "x" * 40, "aws_session_token": "tok"}
     assert "tok" not in repr(config)
     line = aws.describe_credentials(config)
-    assert line == "AWS: temporary keys ASIA…MNOP + session token, region us-west-1"
+    assert line == "AWS: temporary keys ASIA…MNOP + session token, region us-west-2"
     assert "x" * 40 not in line

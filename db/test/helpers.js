@@ -8,7 +8,7 @@ export const SECRET = "test-secret-".padEnd(64, "x")
 export const config = {
     port: 0,
     jwtSecret: SECRET,
-    awsRegion: "us-west-1",
+    awsRegion: "us-west-2",
     usersTable: "sketchmon-users",
     creaturesTable: "sketchmon-creatures",
     matchesTable: "sketchmon-matches",

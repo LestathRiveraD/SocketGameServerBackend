@@ -14,7 +14,7 @@ describe("loadConfig", () => {
     test("reads the shared env names", () => {
         const c = loadConfig(base)
         assert.equal(c.port, 3000)
-        assert.equal(c.awsRegion, "us-west-1")
+        assert.equal(c.awsRegion, "us-west-2")
         assert.equal(c.s3Bucket, "sketchmon-drawings-heterogeneas")
         assert.equal(c.imageUrlExpiresIn, 3600)
         assert.equal(loadConfig({ ...base, PORT: "8080" }).port, 8080)

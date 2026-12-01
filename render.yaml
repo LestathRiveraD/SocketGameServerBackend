@@ -1,6 +1,6 @@
 # Render Blueprint: the game server and the REST API as two web services sharing one env group.
 # Render dashboard -> New -> Blueprint -> this repo. Fill in the `sync: false` values when asked
-# (JWT_SECRET: a fresh 64-char secret, never the local one; AWS keys of sketchmon-server).
+# (JWT_SECRET: a fresh 64-char secret, never the local one; AWS: the Learner Lab credentials).
 envVarGroups:
   - name: sketchmon-shared
     envVars:
@@ -10,12 +10,12 @@ envVarGroups:
         sync: false
       - key: AWS_SECRET_ACCESS_KEY
         sync: false
-      # Only for temporary (ASIA...) keys. They expire within hours, so a deployed server needs
-      # long-term IAM user keys (AKIA...) instead; leave this empty then.
+      # Learner Lab credentials expire with each lab session (~4 h): paste fresh
+      # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN here after Start Lab.
       - key: AWS_SESSION_TOKEN
         sync: false
       - key: AWS_REGION
-        value: us-west-1
+        value: us-west-2
       - key: DDB_USERS_TABLE
         value: sketchmon-users
       - key: DDB_CREATURES_TABLE

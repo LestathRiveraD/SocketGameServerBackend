@@ -9,7 +9,7 @@ const required = (name) => z.string({ error: `${name} is not set` }).trim().min(
 const schema = z.object({
     PORT: z.coerce.number().int().min(1).max(65535).default(3000),
     JWT_SECRET: required("JWT_SECRET"),
-    AWS_REGION: z.string().trim().min(1).default("us-west-1"),
+    AWS_REGION: z.string().trim().min(1).default("us-west-2"),
     DDB_USERS_TABLE: required("DDB_USERS_TABLE"),
     DDB_CREATURES_TABLE: required("DDB_CREATURES_TABLE"),
     DDB_MATCHES_TABLE: z.string().trim().min(1).default("sketchmon-matches"),

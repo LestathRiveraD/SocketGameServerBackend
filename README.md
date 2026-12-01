@@ -51,9 +51,8 @@ One `.env` at the repo root (copy `.env.example`); on Render the `sketchmon-shar
 | Variable | Game server | REST API | Value |
 | --- | --- | --- | --- |
 | `JWT_SECRET` | ✅ | ✅ | same 64 random chars on both |
-| `AWS_REGION` | ✅ | ✅ | `us-west-1` |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | ✅ | ✅ | keys of IAM user `sketchmon-server` |
-| `AWS_SESSION_TOKEN` | ✅ | ✅ | only with temporary `ASIA…` keys (AWS Academy, SSO); they expire within hours |
+| `AWS_REGION` | ✅ | ✅ | `us-west-2` |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | ✅ | ✅ | Learner Lab credentials (*AWS Details*); expire after each lab session |
 | `DDB_USERS_TABLE` | — | ✅ | `sketchmon-users` |
 | `DDB_CREATURES_TABLE` | ✅ | ✅ | `sketchmon-creatures` |
 | `DDB_MATCHES_TABLE` | ✅ | ✅ | `sketchmon-matches` |
@@ -67,14 +66,20 @@ Without `S3_BUCKET` the game server keeps drawings in memory, and without the `D
 
 ## AWS setup (once)
 
-Tables, bucket and IAM policy: see issue "AWS setup". With admin credentials in `.env`:
+The team uses an **AWS Academy Learner Lab** account, region **us-west-2** (the lab only allows us-east-1 and us-west-2).
+
+- Credentials: Learner Lab → *Start Lab* → *AWS Details* → *AWS CLI: Show*. Copy `aws_access_key_id`, `aws_secret_access_key` and `aws_session_token` into `.env` as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. They expire when the lab session ends (about 4 h): copy all three again after each *Start Lab* (locally and in Render's `sketchmon-shared` env group).
+- The lab blocks creating IAM users, so there is no `sketchmon-server` user: both services use the lab credentials.
+- Tables and the bucket stay between lab sessions.
 
 ```bash
 cd db && npm install
 npm run db:create-tables   # creates sketchmon-users, sketchmon-creatures, sketchmon-matches if missing
 npm run s3:cors            # GET/HEAD CORS on the bucket (battle sprite cut-outs, web Share)
-npm run db:check           # with the sketchmon-server keys: can we reach the tables and the bucket?
+npm run db:check           # can we reach the tables and the bucket?
 ```
+
+The bucket itself (`sketchmon-drawings-heterogeneas`, us-west-2, Block Public Access on) is created once in the S3 console. Every script prints which credentials and region it uses, and a `hint:` line when AWS refuses.
 
 ## REST API (db/)
 

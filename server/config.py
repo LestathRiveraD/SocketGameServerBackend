@@ -36,7 +36,7 @@ class Config:
     public_url: str = ""
     # AWS (issue "Shared env and JWT contract"). Empty = that part runs without AWS:
     # no S3_BUCKET -> drawings in memory; no DDB_* tables -> finished matches aren't saved.
-    aws_region: str = "us-west-1"
+    aws_region: str = "us-west-2"
     aws_access_key_id: str = field(default="", repr=False)
     aws_secret_access_key: str = field(default="", repr=False)
     # Temporary credentials (key ids starting ASIA, e.g. AWS Academy / SSO) also need this.
@@ -166,7 +166,7 @@ def load_config(
         allow_dev_login=allow_dev_login,
         room_empty_ttl_s=ttl,
         public_url=merged.get("PUBLIC_URL", "").strip().rstrip("/"),
-        aws_region=merged.get("AWS_REGION", "").strip() or "us-west-1",
+        aws_region=merged.get("AWS_REGION", "").strip() or "us-west-2",
         aws_access_key_id=merged.get("AWS_ACCESS_KEY_ID", "").strip(),
         aws_secret_access_key=merged.get("AWS_SECRET_ACCESS_KEY", "").strip(),
         aws_session_token=merged.get("AWS_SESSION_TOKEN", "").strip(),
