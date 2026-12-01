@@ -40,13 +40,24 @@ def _truthy(value: Optional[str]) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _read_text_any(path: Path) -> str:
+    """Windows editors and PowerShell often write a BOM (UTF-8) or UTF-16; a UTF-8 BOM would
+    otherwise end up glued to the first key ("\ufeffJWT_SECRET")."""
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    return data.decode("utf-8-sig")
+
+
 def read_dotenv(path: Path) -> dict[str, str]:
     """Minimal KEY=VALUE parser: comments, blank lines and surrounding quotes are handled."""
     values: dict[str, str] = {}
     if not path.is_file():
         return values
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in _read_text_any(path).splitlines():
         line = raw.strip()
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
@@ -64,15 +75,24 @@ def load_config(
     dotenv_path: Optional[Path] = None,
 ) -> Config:
     """Builds the Config. PORT from the environment wins over --port (Render sets PORT)."""
+    path = dotenv_path or ROOT / ".env"
     if env is None:
-        merged = {**read_dotenv(dotenv_path or ROOT / ".env"), **os.environ}
+        # Real environment variables win over the file, but an empty one (e.g. after
+        # `$env:JWT_SECRET=""` in PowerShell) must not hide the value in .env.
+        merged = {**read_dotenv(path), **{k: v for k, v in os.environ.items() if v.strip()}}
     else:
         merged = dict(env)
 
     secret = merged.get("JWT_SECRET", "").strip()
     if not secret:
+        where = (
+            f"{path} exists but has no JWT_SECRET value"
+            if path.is_file()
+            else f"no .env file at {path}"
+        )
         raise ConfigError(
-            "JWT_SECRET is not set. Put it in the environment or in a .env file "
+            f"JWT_SECRET is not set ({where}). Copy .env.example to .env in the repo root "
+            "and fill in JWT_SECRET, or set it in the environment "
             "(it must match the secret of whatever issues the tokens)."
         )
     if len(secret) < MIN_SECRET_LENGTH:
