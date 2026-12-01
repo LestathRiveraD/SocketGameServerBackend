@@ -257,6 +257,13 @@ class GameServer:
             await self.broadcast(self.rooms.act(user.user_id, payload.turn, action))
             return ok()
 
+        @sio.on("game:playAgain")
+        @handler(EmptyPayload)
+        async def game_play_again(sid: str, _payload: EmptyPayload) -> Ack:
+            user = self._user(sid)
+            await self.broadcast(self.rooms.play_again(user.user_id))
+            return ok()
+
         if self.config.allow_dev_login:
 
             @sio.on("ping")
