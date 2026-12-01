@@ -12,7 +12,8 @@
     "test": "node --test",
     "db:check": "node scripts/check-connection.js",
     "db:create-tables": "node scripts/create-tables.js",
-    "s3:cors": "node scripts/set-bucket-cors.js"
+    "s3:cors": "node scripts/set-bucket-cors.js",
+    "aws:keys": "node scripts/rotate-aws-keys.js"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1182.0",

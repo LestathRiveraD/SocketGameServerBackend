@@ -4,10 +4,11 @@ import cors from "cors"
 import express from "express"
 import { explainAwsError } from "./awsErrors.js"
 import { HttpError } from "./errors.js"
+import { adminRoutes } from "./routes/admin.js"
 import { authRoutes } from "./routes/auth.js"
 import { galleryRoutes } from "./routes/gallery.js"
 
-export function createApp({ config, userRepository, galleryRepository, imageUrls, logger = console }) {
+export function createApp({ config, userRepository, galleryRepository, imageUrls, awsRuntime = null, logger = console }) {
     const app = express()
     app.disable("x-powered-by")
     // Bearer tokens, no cookies: any origin is safe (Capacitor is https://localhost, Electron file://).
@@ -17,6 +18,7 @@ export function createApp({ config, userRepository, galleryRepository, imageUrls
     app.get("/health", (_req, res) => res.json({ ok: true }))
     app.use("/api", authRoutes({ config, userRepository }))
     app.use("/api/gallery", galleryRoutes({ config, galleryRepository, imageUrls }))
+    if (config.adminToken) app.use("/admin", adminRoutes({ config, awsRuntime, logger }))
 
     app.use((_req, _res, next) => next(new HttpError(404, "Not found.")))
 

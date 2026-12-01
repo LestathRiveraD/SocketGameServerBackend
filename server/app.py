@@ -283,8 +283,10 @@ def create_app(
     config: Config, manager: Optional[RoomManager] = None, aws_session: Any = None
 ) -> tuple[Any, GameServer]:
     game = GameServer(config, manager)
+    runtime = None
     if config.aws_enabled:
         from .aws import build_aws
+        from .aws_credentials import AwsRuntime
 
         images, matches = build_aws(config, aws_session)
         flow = game.rooms.flow
@@ -292,6 +294,8 @@ def create_app(
             flow.images = images  # S3: uploads + presigned URLs; /images/... then answers 404
         if matches is not None:
             flow.on_match_end = lambda room: matches.save_room(room, flow.now_ms())
-    http = create_http_app(config, images=game.rooms.flow.images)
+        # Lets POST /admin/aws-credentials swap the keys of these two stores without a redeploy.
+        runtime = AwsRuntime(config, images, matches)
+    http = create_http_app(config, images=game.rooms.flow.images, aws=runtime)
     asgi = socketio.ASGIApp(game.sio, other_asgi_app=http)
     return asgi, game

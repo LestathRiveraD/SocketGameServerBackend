@@ -10,9 +10,13 @@ envVarGroups:
         sync: false
       - key: AWS_SECRET_ACCESS_KEY
         sync: false
-      # Learner Lab credentials expire with each lab session (~4 h): paste fresh
-      # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN here after Start Lab.
+      # Learner Lab credentials expire with each lab session (~4 h). Editing them here redeploys
+      # both services; `npm run aws:keys` in db/ swaps them in the running services instead.
       - key: AWS_SESSION_TOKEN
+        sync: false
+      # Turns on POST /admin/aws-credentials on both services, so `npm run aws:keys` (db/) can hand
+      # them fresh lab keys WITHOUT a redeploy. 32+ random chars; the same value in your local .env.
+      - key: ADMIN_TOKEN
         sync: false
       - key: AWS_REGION
         value: us-west-2
