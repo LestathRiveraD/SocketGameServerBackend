@@ -21,6 +21,7 @@ class Player:
     connected: bool = True
     eliminated: bool = False  # battle only
     done: bool = False  # submitted in the current phase/round
+    forfeited: bool = False  # left mid-match: keeps the seat (for Results) but is out of play
 
 
 @dataclass
@@ -88,8 +89,8 @@ class Room:
         return [self.players[s] for s in sorted(self.players)]
 
     def in_match(self) -> list[Player]:
-        """Seated players still playing this match (forfeits are handled by a later issue)."""
-        return self.seated()
+        """Seated players still playing this match (not forfeited)."""
+        return [p for p in self.seated() if not p.forfeited]
 
     def is_full(self) -> bool:
         return len(self.players) >= rules.PLAYERS_PER_MATCH
@@ -117,16 +118,39 @@ class Room:
         if player is None:
             return None
         del self.players[player.seat]
-        if player.is_host and self.players:
-            self.players[min(self.players)].is_host = True
+        if player.is_host:
+            self._pass_host()
         player.is_host = False
         return player
 
+    def drop_forfeited(self) -> None:
+        """Frees the seats of players who forfeited (before Play again)."""
+        for p in [p for p in self.seated() if p.forfeited]:
+            self.remove_player(p.user_id)
+
     def forfeit(self, user_id: str) -> Optional[Player]:
-        """Leaving mid-match. STUB for #8: the player is removed and their seat freed so they can
-        join other rooms. The full rules (creatures leave the battle, unsubmitted draw work is
-        skipped, last player standing wins) come with the forfeit issue."""
-        return self.remove_player(user_id)
+        """Marks a mid-match leaver as out (spec 2 "Disconnects and host"). They stay seated so
+        Results can still show them, flagged eliminated and disconnected. The phase consequences
+        (fallback prompt, skipped drawing, leaving the battle, last player wins) are applied by
+        MatchFlow.forfeit."""
+        player = self.player(user_id)
+        if player is None or player.forfeited:
+            return player
+        player.forfeited = True
+        player.eliminated = True
+        player.connected = False
+        if player.is_host:
+            player.is_host = False
+            self._pass_host()
+        return player
+
+    def _pass_host(self) -> None:
+        """Host goes to the lowest seat still in the match, else the lowest occupied seat."""
+        for p in self.players.values():
+            p.is_host = False
+        candidates = self.in_match() or self.seated()
+        if candidates:
+            candidates[0].is_host = True
 
     # ---- timers ----------------------------------------------------------------------------
 

@@ -176,11 +176,13 @@ def test_leave_when_not_in_a_room_is_none(mgr):
     assert mgr.leave("u_nobody") is None
 
 
-def test_leave_mid_match_frees_the_seat(mgr):
+def test_leave_mid_match_is_a_forfeit(mgr):
     room = full_room(mgr)
     mgr.start("u_test1")
     assert mgr.leave("u_test3") is room
-    assert room.player("u_test3") is None and mgr.room_of("u_test3") is None
+    # Out of the room (free to join another), but still listed for Results (test_flow_forfeit.py).
+    assert mgr.room_of("u_test3") is None
+    assert room.player("u_test3").forfeited and room.player("u_test3").eliminated
 
 
 def test_empty_room_is_deleted_after_ttl(mgr, sched):
@@ -291,11 +293,11 @@ def test_last_lobby_player_dropped_leaves_an_empty_room_that_is_deleted(mgr, sch
     assert room.code not in mgr.rooms
 
 
-def test_mid_match_disconnect_keeps_the_seat(mgr, sched):
+def test_mid_match_disconnect_keeps_the_seat_during_grace(mgr, sched):
     room = full_room(mgr)
     mgr.start("u_test1")
     mgr.disconnect("u_test2")
-    assert pending_with(sched, GRACE) == []  # forfeit rules come with the forfeit issue
+    assert len(pending_with(sched, GRACE)) == 1  # forfeits after 15 s (test_flow_forfeit.py)
     assert pending_with(sched, 300) == []  # others are still connected: no cleanup
     assert room.player("u_test2").seat == 1
 
@@ -306,6 +308,7 @@ def test_abandoned_match_is_deleted_after_ttl(mgr, sched):
     for uid, _ in USERS[:4]:
         mgr.disconnect(uid)
     assert pending_with(sched, 300) != []
+    sched.fire_all()  # graces run out: everyone forfeits, which re-arms the cleanup
     sched.fire_all()
     assert room.code not in mgr.rooms
     assert all(mgr.room_of(uid) is None for uid, _ in USERS[:4])
@@ -331,6 +334,7 @@ def test_leaving_while_everyone_else_is_disconnected_schedules_cleanup(mgr, sche
     for uid in ("u_test2", "u_test3", "u_test4"):
         mgr.disconnect(uid)
     mgr.leave("u_test1")
+    sched.fire_all()
     sched.fire_all()
     assert room.code not in mgr.rooms
 
