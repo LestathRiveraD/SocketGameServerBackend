@@ -1,0 +1,108 @@
+"""Reads and validates environment variables (spec section 10).
+
+A `.env` file in the repo root is read too, if present, so local setup works the same on Windows,
+macOS and Linux. Real environment variables win over the file.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping, Optional
+
+from .game import rules
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 5000
+MIN_SECRET_LENGTH = 32
+
+
+class ConfigError(Exception):
+    """Raised when a required setting is missing or invalid."""
+
+
+@dataclass(frozen=True)
+class Config:
+    host: str
+    port: int
+    jwt_secret: str
+    allow_dev_login: bool
+    room_empty_ttl_s: float
+
+
+def _truthy(value: Optional[str]) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def read_dotenv(path: Path) -> dict[str, str]:
+    """Minimal KEY=VALUE parser: comments, blank lines and surrounding quotes are handled."""
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        values[key.strip()] = value
+    return values
+
+
+def load_config(
+    env: Optional[Mapping[str, str]] = None,
+    cli_host: Optional[str] = None,
+    cli_port: Optional[int] = None,
+    dotenv_path: Optional[Path] = None,
+) -> Config:
+    """Builds the Config. PORT from the environment wins over --port (Render sets PORT)."""
+    if env is None:
+        merged = {**read_dotenv(dotenv_path or ROOT / ".env"), **os.environ}
+    else:
+        merged = dict(env)
+
+    secret = merged.get("JWT_SECRET", "").strip()
+    if not secret:
+        raise ConfigError(
+            "JWT_SECRET is not set. Put it in the environment or in a .env file "
+            "(it must match the secret of whatever issues the tokens)."
+        )
+    if len(secret) < MIN_SECRET_LENGTH:
+        print(
+            f"warning: JWT_SECRET is shorter than {MIN_SECRET_LENGTH} characters; "
+            "use 64 random characters in production.",
+            file=sys.stderr,
+        )
+
+    env_port = merged.get("PORT", "").strip()
+    if env_port:
+        try:
+            port = int(env_port)
+        except ValueError as exc:
+            raise ConfigError(f"PORT must be a number, got {env_port!r}.") from exc
+        # On a host like Render the server must listen on every interface.
+        host = cli_host or "0.0.0.0"
+    else:
+        port = cli_port if cli_port is not None else DEFAULT_PORT
+        host = cli_host or DEFAULT_HOST
+    if not 0 < port < 65536:
+        raise ConfigError(f"PORT must be between 1 and 65535, got {port}.")
+
+    ttl_raw = merged.get("ROOM_EMPTY_TTL_S", "").strip()
+    try:
+        ttl = float(ttl_raw) if ttl_raw else rules.TIMERS_MS["emptyRoomCleanup"] / 1000
+    except ValueError as exc:
+        raise ConfigError(f"ROOM_EMPTY_TTL_S must be a number, got {ttl_raw!r}.") from exc
+
+    return Config(
+        host=host,
+        port=port,
+        jwt_secret=secret,
+        allow_dev_login=_truthy(merged.get("ALLOW_DEV_LOGIN")),
+        room_empty_ttl_s=ttl,
+    )

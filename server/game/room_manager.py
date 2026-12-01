@@ -1,0 +1,171 @@
+"""All rooms, in memory (spec section 6: rooms don't need to survive a restart).
+
+Pure game logic: no sockets here. Methods raise GameError for refusals and return the rooms whose
+state changed, so the socket layer (handlers.py) knows whom to send `room:state` to.
+Everything runs on the single asyncio event loop, so no locks are needed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import secrets
+from typing import Callable, Optional
+
+from ..acks import GameError
+from . import rules
+from .room import Room
+
+Scheduler = Callable[[float, Callable[[], None]], asyncio.TimerHandle]
+
+
+def _default_scheduler(delay: float, callback: Callable[[], None]) -> asyncio.TimerHandle:
+    return asyncio.get_running_loop().call_later(delay, callback)
+
+
+def normalize_code(code: str) -> str:
+    return code.strip().upper()
+
+
+def is_valid_code(code: str) -> bool:
+    return len(code) == rules.ROOM_CODE_LENGTH and all(ch in rules.ROOM_CODE_ALPHABET for ch in code)
+
+
+class RoomManager:
+    def __init__(
+        self,
+        empty_room_ttl_s: float = rules.TIMERS_MS["emptyRoomCleanup"] / 1000,
+        scheduler: Scheduler = _default_scheduler,
+        code_factory: Optional[Callable[[], str]] = None,
+    ) -> None:
+        self.rooms: dict[str, Room] = {}
+        self._user_room: dict[str, str] = {}  # user_id -> room code
+        self._ttl = empty_room_ttl_s
+        self._schedule = scheduler
+        self._new_code = code_factory or self._random_code
+
+    # ---- lookups ---------------------------------------------------------------------------
+
+    def room_of(self, user_id: str) -> Optional[Room]:
+        code = self._user_room.get(user_id)
+        return self.rooms.get(code) if code else None
+
+    def require_room(self, user_id: str) -> Room:
+        room = self.room_of(user_id)
+        if room is None:
+            raise GameError("ROOM_NOT_FOUND", "You are not in a room.")
+        return room
+
+    # ---- create / join / leave -------------------------------------------------------------
+
+    def create(self, user_id: str, username: str) -> tuple[Room, list[Room]]:
+        """Creator takes seat 0 and becomes host. Returns (new room, other rooms that changed)."""
+        changed = self._leave_current(user_id)
+        room = Room(code=self._unique_code())
+        self.rooms[room.code] = room
+        room.seat_player(user_id, username)
+        self._user_room[user_id] = room.code
+        return room, changed
+
+    def join(self, user_id: str, username: str, raw_code: str) -> tuple[Room, list[Room]]:
+        """Seats the user at the lowest free seat. Joining the room you're already in is a no-op
+        that just re-sends state (it's also the reconnect path). Returns (room, other changed)."""
+        code = normalize_code(raw_code)
+        room = self.rooms.get(code) if is_valid_code(code) else None
+        if room is None:
+            raise GameError("ROOM_NOT_FOUND", f"No room with code {code or '(empty)'}.")
+
+        current = room.player(user_id)
+        if current is not None:
+            current.connected = True
+            return room, []
+
+        if room.phase != "lobby":
+            raise GameError("IN_PROGRESS", "That match has already started.")
+        if room.is_full():
+            raise GameError("ROOM_FULL", "That room is full.")
+
+        # Validated: only now leave the old room, so a failed join never kicks you out.
+        changed = self._leave_current(user_id)
+        room.seat_player(user_id, username)
+        self._user_room[user_id] = room.code
+        self._cancel_cleanup(room)
+        return room, changed
+
+    def leave(self, user_id: str) -> Optional[Room]:
+        """Frees the user's seat. Returns the room they left (if any) so it can be re-broadcast."""
+        code = self._user_room.pop(user_id, None)
+        room = self.rooms.get(code) if code else None
+        if room is None:
+            return None
+        if room.phase == "lobby":
+            room.remove_player(user_id)
+        else:
+            room.forfeit(user_id)
+        if room.is_empty():
+            self._schedule_cleanup(room)
+        return room
+
+    def set_connected(self, user_id: str, connected: bool) -> Optional[Room]:
+        room = self.room_of(user_id)
+        player = room.player(user_id) if room else None
+        if player is None or player.connected == connected:
+            return None
+        player.connected = connected
+        return room
+
+    # ---- start -----------------------------------------------------------------------------
+
+    def start(self, user_id: str) -> Room:
+        room = self.require_room(user_id)
+        if room.phase != "lobby":
+            raise GameError("WRONG_PHASE", "The match has already started.")
+        player = room.player(user_id)
+        if player is None or not player.is_host:
+            raise GameError("NOT_HOST", "Only the host can start.")
+        if len(room.players) != rules.PLAYERS_PER_MATCH:
+            raise GameError(
+                "NOT_ENOUGH_PLAYERS", f"Waiting for {rules.PLAYERS_PER_MATCH} players."
+            )
+        # Timers and the prompt phase itself arrive in the next issue.
+        room.cancel_timers()
+        room.phase = "prompt"
+        room.round = 0
+        room.phase_ends_at = None
+        for p in room.players.values():
+            p.done = False
+        return room
+
+    # ---- internals -------------------------------------------------------------------------
+
+    def _leave_current(self, user_id: str) -> list[Room]:
+        left = self.leave(user_id)
+        return [left] if left is not None and not left.is_empty() else []
+
+    @staticmethod
+    def _random_code() -> str:
+        return "".join(secrets.choice(rules.ROOM_CODE_ALPHABET) for _ in range(rules.ROOM_CODE_LENGTH))
+
+    def _unique_code(self) -> str:
+        for _ in range(1000):
+            code = self._new_code()
+            if code not in self.rooms:
+                return code
+        raise RuntimeError("Could not find a free room code")
+
+    def _schedule_cleanup(self, room: Room) -> None:
+        self._cancel_cleanup(room)
+        code = room.code
+
+        def delete_if_still_empty() -> None:
+            current = self.rooms.get(code)
+            if current is room and room.is_empty():
+                room.cancel_timers()
+                del self.rooms[code]
+
+        room.cleanup_timer = self._schedule(self._ttl, delete_if_still_empty)
+
+    @staticmethod
+    def _cancel_cleanup(room: Room) -> None:
+        if room.cleanup_timer is not None:
+            room.cleanup_timer.cancel()
+            room.cleanup_timer = None
