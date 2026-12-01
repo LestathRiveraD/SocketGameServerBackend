@@ -2,6 +2,7 @@
 
 import cors from "cors"
 import express from "express"
+import { explainAwsError } from "./awsErrors.js"
 import { HttpError } from "./errors.js"
 import { authRoutes } from "./routes/auth.js"
 import { galleryRoutes } from "./routes/gallery.js"
@@ -26,6 +27,8 @@ export function createApp({ config, userRepository, galleryRepository, imageUrls
         if (err?.type === "entity.parse.failed") return res.status(400).json({ error: "Invalid JSON." })
         if (err?.type === "entity.too.large") return res.status(413).json({ error: "Request too large." })
         logger.error(err)
+        const hint = explainAwsError(err)
+        if (hint) logger.error(`hint: ${hint}`)
         res.status(500).json({ error: "Something went wrong. Try again." })
     })
 

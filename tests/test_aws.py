@@ -272,3 +272,26 @@ def test_create_app_wires_s3_and_the_match_store():
     assert game.rooms.flow.images.bucket == BUCKET
     _, plain = create_app(load_config({"JWT_SECRET": "s" * 64}))
     assert not isinstance(plain.rooms.flow.images, S3ImageStore)
+
+
+def test_session_token_is_passed_to_boto3(monkeypatch):
+    from server import aws
+
+    seen = {}
+
+    class FakeSession:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+    monkeypatch.setattr(boto3.session, "Session", FakeSession)
+    config = load_config(
+        {"JWT_SECRET": "s" * 64, "AWS_ACCESS_KEY_ID": "ASIAABCDEFGHIJKLMNOP", "AWS_SECRET_ACCESS_KEY": "x" * 40,
+         "AWS_SESSION_TOKEN": "tok", "S3_BUCKET": BUCKET}
+    )
+    aws._session(config)
+    assert seen == {"region_name": "us-west-1", "aws_access_key_id": "ASIAABCDEFGHIJKLMNOP",
+                    "aws_secret_access_key": "x" * 40, "aws_session_token": "tok"}
+    assert "tok" not in repr(config)
+    line = aws.describe_credentials(config)
+    assert line == "AWS: temporary keys ASIA…MNOP + session token, region us-west-1"
+    assert "x" * 40 not in line

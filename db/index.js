@@ -1,8 +1,10 @@
+import "./src/env.js"
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb"
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb"
 import { S3Client } from "@aws-sdk/client-s3"
 import { createApp } from "./src/app.js"
 import { ConfigError, loadConfig } from "./src/config.js"
+import { describeCredentials } from "./src/awsInfo.js"
 import { createDynamoUserRepository } from "./src/repositories/dynamoUserRepository.js"
 import { createDynamoGalleryRepository } from "./src/repositories/dynamoGalleryRepository.js"
 import { createImageUrlSigner } from "./src/storage/imageUrls.js"
@@ -18,6 +20,7 @@ try {
     throw err
 }
 
+console.log(describeCredentials(config))
 const client = new DynamoDBClient({ region: config.awsRegion })
 const doc = DynamoDBDocumentClient.from(client, { marshallOptions: { removeUndefinedValues: true } })
 const userRepository = createDynamoUserRepository({ doc, tableName: config.usersTable })

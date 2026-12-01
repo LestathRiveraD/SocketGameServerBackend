@@ -4,24 +4,28 @@
 
 import { z } from "zod"
 
+const required = (name) => z.string({ error: `${name} is not set` }).trim().min(1, `${name} is not set`)
+
 const schema = z.object({
     PORT: z.coerce.number().int().min(1).max(65535).default(3000),
-    JWT_SECRET: z.string().trim().min(1, "JWT_SECRET is not set"),
+    JWT_SECRET: required("JWT_SECRET"),
     AWS_REGION: z.string().trim().min(1).default("us-west-1"),
-    DDB_USERS_TABLE: z.string().trim().min(1, "DDB_USERS_TABLE is not set"),
-    DDB_CREATURES_TABLE: z.string().trim().min(1, "DDB_CREATURES_TABLE is not set"),
+    DDB_USERS_TABLE: required("DDB_USERS_TABLE"),
+    DDB_CREATURES_TABLE: required("DDB_CREATURES_TABLE"),
     DDB_MATCHES_TABLE: z.string().trim().min(1).default("sketchmon-matches"),
     S3_BUCKET: z.string().trim().optional(),
     IMAGE_URL_TTL_S: z.coerce.number().int().positive().default(3600),
 })
 
-export class ConfigError extends Error {}
+export class ConfigError extends Error {
+    name = "ConfigError"
+}
 
 /** @param {Record<string, string | undefined>} env */
 export function loadConfig(env = process.env) {
     const parsed = schema.safeParse(env)
     if (!parsed.success) {
-        const problems = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`)
+        const problems = parsed.error.issues.map((i) => i.message)
         throw new ConfigError(`Invalid configuration:\n  - ${problems.join("\n  - ")}`)
     }
     const e = parsed.data

@@ -53,6 +53,7 @@ One `.env` at the repo root (copy `.env.example`); on Render the `sketchmon-shar
 | `JWT_SECRET` | ✅ | ✅ | same 64 random chars on both |
 | `AWS_REGION` | ✅ | ✅ | `us-west-1` |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | ✅ | ✅ | keys of IAM user `sketchmon-server` |
+| `AWS_SESSION_TOKEN` | ✅ | ✅ | only with temporary `ASIA…` keys (AWS Academy, SSO); they expire within hours |
 | `DDB_USERS_TABLE` | — | ✅ | `sketchmon-users` |
 | `DDB_CREATURES_TABLE` | ✅ | ✅ | `sketchmon-creatures` |
 | `DDB_MATCHES_TABLE` | ✅ | ✅ | `sketchmon-matches` |
@@ -86,7 +87,7 @@ npm run db:check           # with the sketchmon-server keys: can we reach the ta
 | `GET /api/gallery?type=rock\|paper\|scissors` | Bearer | `{ creatures: GalleryCreature[] }`, newest first, presigned `imageUrl` |
 | `GET /api/gallery/stats` | Bearer | `{ matches, wins, creatures }` |
 
-Errors are `{ error: "<message>" }`. Run it: `cd db && npm install && npm start` (port 3000), tests: `npm test`.
+Errors are `{ error: "<message>" }`. Run it: `cd db && npm install && npm start` (port 3000), tests: `npm test`. Node 20+; the service and its scripts load `../.env` and `db/.env` themselves, and AWS failures print a `hint:` line saying what to fix (missing/expired/invalid keys, denied region, unreachable AWS).
 
 ## Run it locally
 

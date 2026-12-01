@@ -1,10 +1,19 @@
 // npm run db:check  ->  checks the AWS keys can reach the 3 tables and the bucket.
 
+import "../src/env.js"
 import { DescribeTableCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb"
 import { HeadBucketCommand, S3Client } from "@aws-sdk/client-s3"
 import { loadConfig } from "../src/config.js"
+import { describeCredentials } from "../src/awsInfo.js"
+import { explainAwsError, failWith } from "../src/awsErrors.js"
 
-const config = loadConfig()
+let config
+try {
+    config = loadConfig()
+} catch (err) {
+    failWith(err)
+}
+console.log(describeCredentials(config))
 const ddb = new DynamoDBClient({ region: config.awsRegion })
 const s3 = new S3Client({ region: config.awsRegion })
 let failed = false
@@ -16,6 +25,8 @@ async function check(label, fn) {
     } catch (err) {
         failed = true
         console.log(`FAILED   ${label}: ${err?.name ?? ""} ${err?.message ?? err}`)
+        const hint = explainAwsError(err)
+        if (hint) console.log(`         hint: ${hint}`)
     }
 }
 

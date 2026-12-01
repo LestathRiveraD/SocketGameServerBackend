@@ -10,6 +10,10 @@ envVarGroups:
         sync: false
       - key: AWS_SECRET_ACCESS_KEY
         sync: false
+      # Only for temporary (ASIA...) keys. They expire within hours, so a deployed server needs
+      # long-term IAM user keys (AKIA...) instead; leave this empty then.
+      - key: AWS_SESSION_TOKEN
+        sync: false
       - key: AWS_REGION
         value: us-west-1
       - key: DDB_USERS_TABLE

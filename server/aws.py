@@ -24,7 +24,21 @@ def _session(config: Config) -> Any:
     if config.aws_access_key_id and config.aws_secret_access_key:
         kwargs["aws_access_key_id"] = config.aws_access_key_id
         kwargs["aws_secret_access_key"] = config.aws_secret_access_key
+        if config.aws_session_token:  # temporary (ASIA...) keys are useless without it
+            kwargs["aws_session_token"] = config.aws_session_token
+        elif config.aws_access_key_id.startswith("ASIA"):
+            log.warning("AWS_ACCESS_KEY_ID is a temporary key (ASIA...) but AWS_SESSION_TOKEN is not set.")
     return boto3.session.Session(**kwargs)
+
+
+def describe_credentials(config: Config) -> str:
+    """One log line about the credentials in use; never prints secrets."""
+    key = config.aws_access_key_id
+    if not key:
+        return f"AWS: default credential chain, region {config.aws_region}"
+    kind = "temporary keys" if key.startswith("ASIA") else "keys"
+    token = " + session token" if config.aws_session_token else ""
+    return f"AWS: {kind} {key[:4]}…{key[-4:]}{token}, region {config.aws_region}"
 
 
 def build_aws(config: Config, session: Any = None) -> tuple[Optional[S3ImageStore], Optional[DynamoMatchStore]]:
@@ -34,6 +48,7 @@ def build_aws(config: Config, session: Any = None) -> tuple[Optional[S3ImageStor
     from botocore.config import Config as BotoConfig
 
     session = session or _session(config)
+    log.info(describe_credentials(config))
     images = None
     if config.s3_bucket:
         s3 = session.client(

@@ -39,6 +39,8 @@ class Config:
     aws_region: str = "us-west-1"
     aws_access_key_id: str = field(default="", repr=False)
     aws_secret_access_key: str = field(default="", repr=False)
+    # Temporary credentials (key ids starting ASIA, e.g. AWS Academy / SSO) also need this.
+    aws_session_token: str = field(default="", repr=False)
     s3_bucket: str = ""
     creatures_table: str = ""
     matches_table: str = ""
@@ -167,6 +169,7 @@ def load_config(
         aws_region=merged.get("AWS_REGION", "").strip() or "us-west-1",
         aws_access_key_id=merged.get("AWS_ACCESS_KEY_ID", "").strip(),
         aws_secret_access_key=merged.get("AWS_SECRET_ACCESS_KEY", "").strip(),
+        aws_session_token=merged.get("AWS_SESSION_TOKEN", "").strip(),
         s3_bucket=merged.get("S3_BUCKET", "").strip(),
         creatures_table=merged.get("DDB_CREATURES_TABLE", "").strip(),
         matches_table=merged.get("DDB_MATCHES_TABLE", "").strip(),
