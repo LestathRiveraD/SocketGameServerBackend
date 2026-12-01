@@ -31,6 +31,10 @@ class JoinPayload(Payload):
     code: str
 
 
+class PromptPayload(Payload):
+    text: str
+
+
 class PingPayload(Payload):
     n: int
 
@@ -164,6 +168,13 @@ class GameServer:
             user = self._user(sid)
             room = self.rooms.start(user.user_id)
             await self.broadcast(room)
+            return ok()
+
+        @sio.on("prompt:submit")
+        @handler(PromptPayload)
+        async def prompt_submit(sid: str, payload: PromptPayload) -> Ack:
+            user = self._user(sid)
+            await self.broadcast(self.rooms.submit_prompt(user.user_id, payload.text))
             return ok()
 
         if self.config.allow_dev_login:

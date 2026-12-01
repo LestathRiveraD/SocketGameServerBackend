@@ -204,7 +204,7 @@ async def test_full_lobby_flow(server, clients):
     assert await p1.call("game:start") == {"ok": True}
     for p in (p1, p2, p3, p4):
         state = await p.wait_for(lambda s: s["phase"] == "prompt")
-        assert state["phaseEndsAt"] is None
+        assert isinstance(state["phaseEndsAt"], int)
     assert (await p5.call("room:join", {"code": code}))["error"]["code"] == "IN_PROGRESS"
 
 

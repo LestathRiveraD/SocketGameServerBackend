@@ -54,3 +54,38 @@ class FakeScheduler:
     @property
     def pending(self) -> list[FakeHandle]:
         return [h for h in self.handles if not h.cancelled]
+
+
+class TimedHandle(FakeHandle):
+    def __init__(self, due_ms: float, callback) -> None:
+        super().__init__(due_ms, callback)
+        self.due_ms = due_ms
+
+
+class FakeTime:
+    """A clock plus scheduler in one: `advance(ms)` fires every due timer in time order, so a
+    test can play a whole match (3 min phases, 30 s turns...) instantly."""
+
+    def __init__(self, start_ms: int = 1_800_000_000_000) -> None:
+        self.now = start_ms
+        self.handles: list[TimedHandle] = []
+
+    def clock(self) -> int:
+        return int(self.now)
+
+    def __call__(self, delay_s: float, callback) -> TimedHandle:
+        handle = TimedHandle(self.now + delay_s * 1000, callback)
+        self.handles.append(handle)
+        return handle
+
+    def advance(self, ms: float) -> None:
+        target = self.now + ms
+        while True:
+            due = [h for h in self.handles if not h.cancelled and h.due_ms <= target]
+            if not due:
+                break
+            h = min(due, key=lambda x: x.due_ms)
+            h.cancelled = True  # one-shot
+            self.now = max(self.now, h.due_ms)
+            h.callback()
+        self.now = target

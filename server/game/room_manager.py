@@ -16,11 +16,13 @@ Disconnects:
 from __future__ import annotations
 
 import asyncio
+import random
 import secrets
 from typing import Callable, Optional
 
 from ..acks import GameError
 from . import rules
+from .flow import Clock, MatchFlow, wall_clock_ms
 from .room import Room
 
 Scheduler = Callable[[float, Callable[[], None]], asyncio.TimerHandle]
@@ -45,6 +47,8 @@ class RoomManager:
         scheduler: Scheduler = _default_scheduler,
         code_factory: Optional[Callable[[], str]] = None,
         reconnect_grace_s: float = rules.TIMERS_MS["reconnectGrace"] / 1000,
+        clock: Clock = wall_clock_ms,
+        rng: Optional[random.Random] = None,
     ) -> None:
         self.rooms: dict[str, Room] = {}
         self._user_room: dict[str, str] = {}  # user_id -> room code
@@ -55,6 +59,7 @@ class RoomManager:
         self._new_code = code_factory or self._random_code
         # Called with a room whose state changed on a timer, so its players can be re-sent state.
         self.on_change: Optional[Callable[[Room], None]] = None
+        self.flow = MatchFlow(scheduler, clock=clock, rng=rng, notify=self._notify)
 
     # ---- lookups ---------------------------------------------------------------------------
 
@@ -167,16 +172,21 @@ class RoomManager:
             )
         if not all(p.connected for p in room.players.values()):
             raise GameError("NOT_ENOUGH_PLAYERS", "Waiting for every player to reconnect.")
-        # Timers and the prompt phase itself arrive in the next issue.
-        room.cancel_timers()
-        room.phase = "prompt"
-        room.round = 0
-        room.phase_ends_at = None
-        for p in room.players.values():
-            p.done = False
+        self.flow.start_prompt(room)
+        return room
+
+    # ---- match actions (rules in game/flow.py) ---------------------------------------------
+
+    def submit_prompt(self, user_id: str, text: str) -> Room:
+        room = self.require_room(user_id)
+        self.flow.submit_prompt(room, user_id, text)
         return room
 
     # ---- internals -------------------------------------------------------------------------
+
+    def _notify(self, room: Room) -> None:
+        if self.on_change is not None and self.rooms.get(room.code) is room:
+            self.on_change(room)
 
     def _leave_current(self, user_id: str) -> list[Room]:
         left = self.leave(user_id)

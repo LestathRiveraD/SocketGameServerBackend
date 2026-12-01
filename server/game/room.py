@@ -1,4 +1,4 @@
-"""The Room model. Phases and timers arrive in later issues; #8 covers the lobby."""
+"""The Room model: seats, phase data and timer handles. Phase logic lives in game/flow.py."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from typing import Optional
 
 from . import rules
 from .rules import Phase
+
+PHASE_TIMERS: tuple[str, ...] = ("phase_timer",)
 
 
 @dataclass
@@ -47,6 +49,9 @@ class Room:
     phase_ends_at: Optional[int] = None  # epoch ms
     players: dict[int, Player] = field(default_factory=dict)  # seat -> player
     creatures: list[Creature] = field(default_factory=list)
+    prompts: dict[str, str] = field(default_factory=dict)  # author user_id -> prompt text
+    # Bumped on every phase change; a timer scheduled for an older phase does nothing.
+    phase_seq: int = 0
     # Timer handles. Every one is cancelled on each phase change and when the room closes.
     phase_timer: Optional[asyncio.TimerHandle] = None
     cleanup_timer: Optional[asyncio.TimerHandle] = None
@@ -58,6 +63,10 @@ class Room:
 
     def seated(self) -> list[Player]:
         return [self.players[s] for s in sorted(self.players)]
+
+    def in_match(self) -> list[Player]:
+        """Seated players still playing this match (forfeits are handled by a later issue)."""
+        return self.seated()
 
     def is_full(self) -> bool:
         return len(self.players) >= rules.PLAYERS_PER_MATCH
@@ -98,8 +107,17 @@ class Room:
 
     # ---- timers ----------------------------------------------------------------------------
 
+    def cancel_phase_timers(self) -> None:
+        """Clears the timers that belong to the current phase (not the empty-room cleanup)."""
+        for name in PHASE_TIMERS:
+            handle = getattr(self, name)
+            if handle is not None:
+                handle.cancel()
+                setattr(self, name, None)
+
     def cancel_timers(self) -> None:
-        for name in ("phase_timer", "cleanup_timer"):
+        self.cancel_phase_timers()
+        for name in ("cleanup_timer",):
             handle = getattr(self, name)
             if handle is not None:
                 handle.cancel()

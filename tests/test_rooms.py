@@ -186,7 +186,7 @@ def test_leave_mid_match_frees_the_seat(mgr):
 def test_empty_room_is_deleted_after_ttl(mgr, sched):
     room, _ = mgr.create(*USERS[0])
     mgr.leave("u_test1")
-    assert [h.delay for h in sched.pending] == [300]
+    assert pending_with(sched, 300) != []
     sched.fire_all()
     assert room.code not in mgr.rooms
 
@@ -215,7 +215,8 @@ def test_start_rules(mgr):
         mgr.start("u_test2")
     assert code_of(err) == "NOT_HOST"
     started = mgr.start("u_test1")
-    assert (started.phase, started.round, started.phase_ends_at) == ("prompt", 0, None)
+    assert (started.phase, started.round) == ("prompt", 0)
+    assert started.phase_ends_at is not None  # the prompt countdown (see test_flow_prompt.py)
     with pytest.raises(GameError) as err:
         mgr.start("u_test1")
     assert code_of(err) == "WRONG_PHASE"
@@ -295,7 +296,7 @@ def test_mid_match_disconnect_keeps_the_seat(mgr, sched):
     mgr.start("u_test1")
     mgr.disconnect("u_test2")
     assert pending_with(sched, GRACE) == []  # forfeit rules come with the forfeit issue
-    assert sched.pending == []  # others are still connected: no cleanup
+    assert pending_with(sched, 300) == []  # others are still connected: no cleanup
     assert room.player("u_test2").seat == 1
 
 
@@ -304,7 +305,7 @@ def test_abandoned_match_is_deleted_after_ttl(mgr, sched):
     mgr.start("u_test1")
     for uid, _ in USERS[:4]:
         mgr.disconnect(uid)
-    assert [h.delay for h in sched.pending] == [300]
+    assert pending_with(sched, 300) != []
     sched.fire_all()
     assert room.code not in mgr.rooms
     assert all(mgr.room_of(uid) is None for uid, _ in USERS[:4])
@@ -319,7 +320,7 @@ def test_reconnecting_cancels_the_abandoned_room_cleanup(mgr, sched):
     for uid, _ in USERS[:4]:
         mgr.disconnect(uid)
     mgr.reconnect("u_test3")
-    assert sched.pending == []
+    assert pending_with(sched, 300) == []
     sched.fire_all()
     assert room.code in mgr.rooms
 
